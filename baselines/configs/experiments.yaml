@@ -1,0 +1,118 @@
+# Three-experiment comparison of MBPO, DreamerV3 and TD-MPC2.
+#
+#   python -m baselines.run_experiments --profile smoke            # local check (1 seed, 20k steps)
+#   python -m baselines.run_experiments --profile full --parallel 3
+#   python -m scripts.summarize_experiments runs/experiments/full   # (or .../smoke)
+#
+# Fairness: run i (seed i) of every algorithm uses the same train maps, the same eval
+# maps, and the same sequence of episodes (map + start) in every env slot. That needs the
+# same num_envs for all algorithms, so num_envs lives in the profile, not per algorithm.
+#
+# Every key under `args` is passed to the algorithm's module as --key-with-dashes value
+# (true -> bare flag, false/null -> omitted). Precedence: profile args < algorithm args <
+# algorithm's per-profile args.
+
+profiles:
+  full:
+    seeds: [0, 1, 2]
+    args:
+      total_steps: 250000
+      eval_every: 10000
+      eval_episodes: 64
+      num_envs: 32
+      train_maps: 2000
+      max_episode_steps: 300
+      compile: true  # torch.compile the simulator (Linux GPUs with triton, e.g. vast.ai)
+  smoke:
+    seeds: [0]
+    args:
+      total_steps: 20000
+      eval_every: 10000
+      eval_episodes: 16
+      num_envs: 16
+      train_maps: 100
+      max_episode_steps: 300
+
+algorithms:
+  mbpo:
+    module: baselines.train_mbpo
+    args:
+      warmup_steps: 5000
+      utd: 4
+      batch_size: 512
+      model_train_freq: 2500
+      rollout_batch: 50000
+      max_k: 15
+      rollout_motion: exact  # model rollouts see the true future obstacle poses (privileged; "frozen" to disable)
+    profiles:
+      smoke: {rollout_batch: 20000}
+  dreamerv3:
+    module: baselines.train_dreamerv3
+    args:
+      size: large
+      prefill_steps: 5000
+      replay_ratio: 512
+      batch_size: 16
+      seq_len: 64
+    profiles:
+      smoke: {size: small, replay_ratio: 128}
+  tdmpc2:
+    module: baselines.train_tdmpc2
+    args:
+      size: large
+      seed_steps: 5000
+      utd: 1.0
+      batch_size: 256
+      horizon: 3
+    profiles:
+      smoke: {size: small}
+
+# forest: quadnav.ForestConfig fields. motion: quadnav.MotionConfig fields.
+# task: quadnav.TaskConfig overrides (range_rate_obs is switched on for moving obstacles).
+# eval: named eval sets, each overriding the experiment's forest / motion.
+#
+# Difficulty check (64 maps, an obstacle-blind PD controller flying straight to the goal):
+#   a_static 6 % success, b_rotating 16 %, c_moving 12 %.
+experiments:
+  a_static:
+    forest:
+      shape_mix: {cylinder: 0.4, box: 0.3, sphere: 0.15, capsule: 0.15}
+      density: 0.12
+    motion: {mode: static}
+    eval:
+      in_dist: {}
+      dense: {forest: {density: 0.18}}
+
+  b_rotating:
+    # Spin about the vertical axis through each obstacle's centre. Thin "wall" boxes,
+    # tilted capsules and ellipsoids sweep visibly; tip speeds reach about 1.8 m/s.
+    forest:
+      shape_mix: {box: 0.5, capsule: 0.25, ellipsoid: 0.25}
+      box_half_x: [0.8, 1.8]
+      box_half_y: [0.1, 0.25]
+      density: 0.08
+    motion:
+      mode: spin
+      spin_speed: [0.3, 1.0]  # rad/s, random sign per obstacle
+    eval:
+      in_dist: {}
+      fast_spin: {motion: {spin_speed: [1.0, 1.8]}}
+
+  c_moving:
+    # Each obstacle drifts around its anchor (2 sinusoids per axis, incl. vertical) and
+    # tumbles about a random axis; full-height obstacles only move horizontally.
+    # Neighbours may pass through each other (swept_spacing: false) so the field stays dense.
+    forest:
+      shape_mix: {cylinder: 0.3, box: 0.2, sphere: 0.2, ellipsoid: 0.15, capsule: 0.15}
+      density: 0.11
+    motion:
+      mode: move
+      translate_amplitude: [1.0, 1.0, 0.6]  # max displacement from the anchor per axis (m)
+      translate_freq: [0.03, 0.15]  # Hz
+      components: 2
+      tumble_speed: [0.0, 0.8]  # rad/s
+      max_speed: 1.0  # m/s cap on translation speed
+      swept_spacing: false
+    eval:
+      in_dist: {}
+      fast: {motion: {max_speed: 1.8, translate_freq: [0.1, 0.3]}}

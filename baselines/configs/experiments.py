@@ -1,0 +1,72 @@
+"""
+Experiment definitions from baselines/configs/experiments.yaml.
+
+An experiment is a train forest + obstacle motion + named eval sets (each an
+override of the train forest/motion) + task overrides. Every trainer resolves its
+environment through `resolve_stage(args)`, either from a YAML experiment
+(--exp-config, --experiment) or from a built-in stage in quadnav.suites.STAGES (--stage).
+"""
+
+import dataclasses
+
+import yaml
+
+from quadnav import ForestConfig, MotionConfig, TaskConfig
+from quadnav.suites import STAGES
+
+DEFAULT_CONFIG = "baselines/configs/experiments.yaml"  # relative to the repo root
+
+
+def load_config(path=DEFAULT_CONFIG):
+    with open(path) as f:
+        return yaml.safe_load(f)
+
+
+def _tuples(d):
+    """YAML lists -> tuples (the dataclasses use tuples for ranges)."""
+    return {k: tuple(v) if isinstance(v, list) else v for k, v in d.items()}
+
+
+def _build(cls, base, overrides):
+    fields = {f.name for f in dataclasses.fields(cls)}
+    merged = {**base, **(overrides or {})}
+    unknown = set(merged) - fields
+    if unknown:
+        raise ValueError(f"unknown {cls.__name__} fields: {sorted(unknown)}")
+    return cls(**_tuples(merged))
+
+
+def experiment(cfg, name):
+    """-> {"train": ForestConfig, "motion": MotionConfig, "eval": {name: (ForestConfig, MotionConfig)}, "task": TaskConfig}"""
+    exps = cfg["experiments"]
+    if name not in exps:
+        raise ValueError(f"unknown experiment {name!r}; have {list(exps)}")
+    e = exps[name]
+    forest, motion = e.get("forest", {}), e.get("motion", {})
+    train_motion = _build(MotionConfig, motion, None)
+    evals = {
+        set_name: (_build(ForestConfig, forest, (o or {}).get("forest")), _build(MotionConfig, motion, (o or {}).get("motion")))
+        for set_name, o in e.get("eval", {"in_dist": {}}).items()
+    }
+    # Moving obstacles need the range-rate channel; every env of an experiment shares the obs layout.
+    task = _build(TaskConfig, {"range_rate_obs": train_motion.dynamic}, e.get("task"))
+    return {"train": _build(ForestConfig, forest, None), "motion": train_motion, "eval": evals, "task": task}
+
+
+def resolve_stage(args):
+    """Environment spec for a trainer's args (YAML experiment if given, else a built-in stage)."""
+    if getattr(args, "experiment", None):
+        return experiment(load_config(args.exp_config), args.experiment)
+    stage = STAGES[args.stage]
+    static = MotionConfig()
+    return {"train": stage["train"], "motion": static, "eval": {n: (f, static) for n, f in stage["eval"].items()},
+            "task": TaskConfig()}
+
+
+def run_name(args):
+    return args.experiment or args.stage
+
+
+def add_experiment_args(p):
+    p.add_argument("--exp-config", default=DEFAULT_CONFIG, help="YAML with experiment definitions")
+    p.add_argument("--experiment", default=None, help="experiment name in --exp-config (overrides --stage)")
