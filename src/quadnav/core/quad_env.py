@@ -7,17 +7,39 @@ raw 15-D states, map ids, goals and episode steps `t` that the MBPO buffers stor
 (obstacles may move, so geometry depends on t).
 
 episode_schedule=True makes the episodes independent of how the agent behaves:
-env slot i's j-th episode draws its map and start noise from a counter-based hash
-of (seed, i, j). Two algorithms with the same seed and num_envs then see exactly
-the same sequence of maps and starts in every slot.
+env slot i's j-th episode draws its map, start noise, randomized parameters and
+mean wind from a counter-based hash of (seed, i, j). Two algorithms with the same
+seed and num_envs then see exactly the same sequence of episodes in every slot.
+Per-step noise (gusts, sensor noise) comes from a separate generator.
+
+Optional realism (all off by default, see quadnav.core.dynamics): domain
+randomization, sensor noise, wind and action latency. With any of them on, the
+true state (env.state) no longer determines the next observation; the reward and
+terminations always use the true state.
 """
+
+import math
 
 import torch
 
-from quadnav.core.quadrotor import ACTION_DIM, QuadParams, Quadrotor, sim_to_state
+from quadnav.core.dynamics import Randomization, SensorNoise, Wind
+from quadnav.core.quadrotor import (
+    ACTION_DIM,
+    SCALE_KEYS,
+    QuadParams,
+    Quadrotor,
+    axis_angle_quat,
+    quat_to_rot,
+    rot6d_to_rot,
+    rot_to_6d,
+    sim_to_state,
+)
 from quadnav.core.task import Task, TaskConfig
 
 _MASK32 = 0xFFFFFFFF
+# Hash stream indices of the per-episode draws (0: map, 1-3: start offset, 4: yaw).
+_U_SCALE, _U_WIND = 5, 5 + len(SCALE_KEYS)
+_NOISE_SEED_OFFSET = 0x5EED
 
 
 def _mix32(x):
@@ -47,6 +69,10 @@ class VecQuadEnv:
         seed=0,
         compile=False,
         episode_schedule=False,
+        randomization: Randomization = None,
+        sensor_noise: SensorNoise = None,
+        wind: Wind = None,
+        action_latency: float = 0.0,
     ):
         self.maps = map_bank
         self.device = map_bank.device
@@ -59,12 +85,18 @@ class VecQuadEnv:
         self.episode_count = torch.zeros(num_envs, dtype=torch.long, device=self.device)
         if map_bank.dynamic and abs(map_bank.dt - quad_params.dt) > 1e-9:
             raise ValueError(f"map motion dt {map_bank.dt} != control dt {quad_params.dt}")
+        if action_latency < 0:
+            raise ValueError("action_latency must be >= 0")
 
         self.quad = Quadrotor(quad_params, self.device)
         self.task = Task(map_bank, task_cfg)
         self.obs_dim = self.task.obs_dim
         self.action_dim = ACTION_DIM
         self.dt = quad_params.dt
+        self.hover_action = self.quad.hover_command  # [4]
+        # Action dims that set thrust: a[0] in ctbr mode, all four in rotor mode.
+        self.thrust_dims = torch.tensor([True] * 4 if quad_params.action_mode == "rotor" else [True, False, False, False],
+                                        device=self.device)
         if compile:
             # Fuses the many small kernels; needs triton (Linux GPUs, e.g. vast.ai).
             self.quad.step = torch.compile(self.quad.step, dynamic=True)
@@ -73,6 +105,28 @@ class VecQuadEnv:
 
         self.rng = torch.Generator(device=self.device)
         self.rng.manual_seed(seed)
+        self.noise_rng = torch.Generator(device=self.device)
+        self.noise_rng.manual_seed(seed + _NOISE_SEED_OFFSET)
+
+        # Realism options.
+        self.randomization = randomization
+        self.sensor_noise = sensor_noise if sensor_noise is not None and sensor_noise.active else None
+        self.wind = wind
+        self.action_latency = action_latency
+        self.scale = None
+        if randomization is not None:
+            self.scale = {k: torch.ones(num_envs, device=self.device) for k in SCALE_KEYS}
+        if wind is not None:
+            self.wind_mean = torch.zeros(num_envs, 3, device=self.device)
+            self.gust = torch.zeros(num_envs, 3, device=self.device)
+            self.gust_std = torch.tensor([wind.gust_std, wind.gust_std, wind.gust_std * wind.vertical],
+                                         device=self.device)
+        # Latency: substep j of a period applies the action chosen `_lag[j]` steps ago.
+        h = self.dt / quad_params.substeps
+        self._lag = [max(0, math.ceil((action_latency - j * h) / self.dt - 1e-9)) for j in range(quad_params.substeps)]
+        self.act_buf = None
+        if max(self._lag) > 0:
+            self.act_buf = self.hover_action.expand(max(self._lag) + 1, num_envs, ACTION_DIM).clone()
 
         self.x = self.quad.hover_state(num_envs)
         self.map_id = torch.zeros(num_envs, dtype=torch.long, device=self.device)
@@ -88,13 +142,20 @@ class VecQuadEnv:
     def _rand(self, *shape):
         return torch.rand(*shape, generator=self.rng, device=self.device)
 
+    def _episode_uniforms(self, idx, keys, j0, count):
+        """`count` per-episode uniforms [k, count]: hashed under the episode schedule, else from rng."""
+        if keys is None:
+            return self._rand(idx.numel(), count)
+        return torch.stack([hash_uniform(*keys, torch.full_like(idx, j0 + j)) for j in range(count)], -1).float()
+
     def _reset_idx(self, idx):
         k = idx.numel()
         if k == 0:
             return
+        keys = None
         if self.episode_schedule:
             keys = (torch.full_like(idx, self.seed), idx, self.episode_count[idx])
-            u = torch.stack([hash_uniform(*keys, torch.full_like(idx, j)) for j in range(5)], -1).float()
+            u = self._episode_uniforms(idx, keys, 0, 5)
             self.episode_count[idx] += 1
         else:
             u = None
@@ -107,7 +168,25 @@ class VecQuadEnv:
         noise = u[:, 1:5] if u is not None else self._rand(k, 4)
         start = self.maps.starts[maps] + (noise[:, :3] * 2 - 1) * self.start_pos_noise
         yaw = (noise[:, 3] * 2 - 1) * self.start_yaw_noise
-        self.x[idx] = self.quad.hover_state(k, start, yaw)
+
+        mass_scale = thrust_scale = None
+        if self.randomization is not None:
+            us = self._episode_uniforms(idx, keys, _U_SCALE, len(SCALE_KEYS))
+            for i, name in enumerate(SCALE_KEYS):
+                lo, hi = self.randomization.ranges()[name]
+                self.scale[name][idx] = lo + (hi - lo) * us[:, i]
+            mass_scale, thrust_scale = self.scale["mass"][idx], self.scale["thrust"][idx]
+        if self.wind is not None:
+            uw = self._episode_uniforms(idx, keys, _U_WIND, 2)
+            lo, hi = self.wind.speed
+            speed, heading = lo + (hi - lo) * uw[:, 0], uw[:, 1] * 2 * math.pi
+            self.wind_mean[idx] = torch.stack([speed * torch.cos(heading), speed * torch.sin(heading),
+                                               torch.zeros_like(speed)], -1)
+            self.gust[idx] = self.gust_std * torch.randn(k, 3, generator=self.noise_rng, device=self.device)
+        if self.act_buf is not None:
+            self.act_buf[:, idx] = self.hover_action
+
+        self.x[idx] = self.quad.hover_state(k, start, yaw, mass_scale, thrust_scale)
         self.map_id[idx] = maps
         self.goal[idx] = self.maps.goals[maps]
         self.steps[idx] = 0
@@ -118,12 +197,64 @@ class VecQuadEnv:
     def state(self):
         return sim_to_state(self.x)
 
+    @property
+    def air_velocity(self):
+        """Current wind [N, 3] (zeros without wind)."""
+        if self.wind is None:
+            return torch.zeros(self.n, 3, device=self.device)
+        return self.wind_mean + self.gust
+
+    # ------------------------------------------------------------------
+    def _noisy_state(self, state):
+        """The state as the policy senses it (sensor noise on position, velocity, attitude, rates)."""
+        sn = self.sensor_noise
+        b = state.shape[0]
+        n = torch.randn(b, 12, generator=self.noise_rng, device=self.device)
+        rot = state[:, 6:12]
+        if sn.att > 0:
+            r = rot6d_to_rot(rot)
+            dr = quat_to_rot(axis_angle_quat(n[:, 6:9] * sn.att))
+            rot = rot_to_6d(r @ dr)
+        return torch.cat([state[:, 0:3] + sn.pos * n[:, 0:3], state[:, 3:6] + sn.vel * n[:, 3:6], rot,
+                          state[:, 12:15] + sn.rate * n[:, 9:12]], dim=-1)
+
+    def _ray_noise(self, d):
+        sn = self.sensor_noise
+        if sn.ray > 0:
+            d = d + sn.ray * torch.randn(d.shape, generator=self.noise_rng, device=self.device)
+        if sn.ray_dropout > 0:
+            drop = torch.rand(d.shape, generator=self.noise_rng, device=self.device) < sn.ray_dropout
+            d = torch.where(drop, torch.full_like(d, self.task.cfg.ray_max), d)
+        return d.clamp(0.0, self.task.cfg.ray_max)
+
+    def _observe(self, state, goal, map_id, t):
+        if self.sensor_noise is None:
+            return self.task.obs(state, goal, map_id, t)
+        return self.task.obs(state, goal, map_id, t, sensed_state=self._noisy_state(state), ray_noise=self._ray_noise)
+
+    def _command(self, action):
+        """The action the motors receive in each substep (action latency)."""
+        if self.act_buf is None:
+            return action
+        self.act_buf = torch.cat([action[None], self.act_buf[:-1]])
+        return self.act_buf[self._lag]
+
+    def _advance_wind(self):
+        if self.wind is None:
+            return None
+        air = self.wind_mean + self.gust  # held over the period
+        e = math.exp(-self.dt / self.wind.gust_tau)
+        n = torch.randn(self.n, 3, generator=self.noise_rng, device=self.device)
+        self.gust = self.gust * e + self.gust_std * math.sqrt(1 - e * e) * n
+        return air
+
+    # ------------------------------------------------------------------
     @torch.no_grad()
     def reset(self, map_ids=None):
         """Reset all envs. Passing map_ids pins each env to a map for every episode."""
         self.fixed_map_ids = None if map_ids is None else torch.as_tensor(map_ids, device=self.device).long()
         self._reset_idx(torch.arange(self.n, device=self.device))
-        self.obs = self.task.obs(self.state, self.goal, self.map_id, self.steps)
+        self.obs = self._observe(self.state, self.goal, self.map_id, self.steps)
         return self.obs
 
     @torch.no_grad()
@@ -135,14 +266,14 @@ class VecQuadEnv:
         goal = self.goal.clone()
         t = self.steps.clone()  # episode step of `state`
 
-        self.x = self.quad.step(self.x, action)
+        self.x = self.quad.step(self.x, self._command(action), self.scale, self._advance_wind())
         next_state = sim_to_state(self.x)
         self.steps += 1
 
         reward, terminated, info = self.task.outcome(state, action, next_state, goal, map_id, t)
         truncated = (self.steps >= self.max_steps) & ~terminated
         done = terminated | truncated
-        next_obs = self.task.obs(next_state, goal, map_id, t + 1)
+        next_obs = self._observe(next_state, goal, map_id, t + 1)
 
         self.ep_return += reward
         self.ep_min_clearance = torch.minimum(self.ep_min_clearance, info["clearance"])
@@ -164,7 +295,7 @@ class VecQuadEnv:
 
         obs = next_obs.clone()
         if done_idx.numel():
-            obs[done_idx] = self.task.obs(self.state[done_idx], self.goal[done_idx], self.map_id[done_idx],
+            obs[done_idx] = self._observe(self.state[done_idx], self.goal[done_idx], self.map_id[done_idx],
                                           self.steps[done_idx])
         self.obs = obs
 

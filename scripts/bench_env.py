@@ -1,11 +1,11 @@
-"""Env throughput: python -m scripts.bench_env --num-envs 4096"""
+"""Env throughput: python -m scripts.bench_env --num-envs 4096 [--dynamics crazyflie-realistic | all]"""
 
 import argparse
 import time
 
 import torch
 
-from quadnav import ForestConfig, MapBank, VecQuadEnv
+from quadnav import DYNAMICS_PRESETS, ForestConfig, MapBank, VecQuadEnv, get_dynamics
 
 MIXED = {"cylinder": 0.4, "box": 0.2, "sphere": 0.2, "ellipsoid": 0.1, "capsule": 0.1}
 
@@ -13,10 +13,15 @@ MIXED = {"cylinder": 0.4, "box": 0.2, "sphere": 0.2, "ellipsoid": 0.1, "capsule"
 def main(args):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     bank = MapBank.generate(ForestConfig(shape_mix=MIXED), args.maps, seed=0, device=device)
-    env = VecQuadEnv(bank, args.num_envs, compile=args.compile)
+    names = list(DYNAMICS_PRESETS) if args.dynamics == "all" else [args.dynamics]
+    for name in names:
+        bench(bank, name, device, args)
+
+
+def bench(bank, name, device, args):
+    env = VecQuadEnv(bank, args.num_envs, compile=args.compile, **get_dynamics(name).env_kwargs())
     env.reset()
-    a = torch.zeros(args.num_envs, 4, device=device)
-    a[:, 0] = env.quad.p.hover_action
+    a = env.hover_action.expand(args.num_envs, 4).clone()
 
     for _ in range(5):
         env.step(a)
@@ -28,7 +33,8 @@ def main(args):
     if device == "cuda":
         torch.cuda.synchronize()
     dt = time.perf_counter() - t0
-    print(f"{device}: {args.num_envs} envs x {args.steps} steps -> {args.num_envs * args.steps / dt:,.0f} steps/s")
+    print(f"{device} {name:20s}: {args.num_envs} envs x {args.steps} steps -> "
+          f"{args.num_envs * args.steps / dt:,.0f} steps/s")
 
 
 if __name__ == "__main__":
@@ -37,4 +43,5 @@ if __name__ == "__main__":
     p.add_argument("--steps", type=int, default=50)
     p.add_argument("--maps", type=int, default=32)
     p.add_argument("--compile", action="store_true")
+    p.add_argument("--dynamics", default="default", help=f"a preset ({sorted(DYNAMICS_PRESETS)}) or all")
     main(p.parse_args())

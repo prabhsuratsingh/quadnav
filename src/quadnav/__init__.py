@@ -15,6 +15,8 @@ quadnav.core is the implementation and may change without notice.
 from importlib.metadata import PackageNotFoundError, version
 
 from quadnav.core import geometry
+from quadnav.core.dynamics import PRESETS as DYNAMICS_PRESETS
+from quadnav.core.dynamics import Dynamics, Randomization, SensorNoise, Wind, get_dynamics
 from quadnav.core.forest import ForestConfig, ForestGenerator, MapBank, load_maps
 from quadnav.core.motion import MotionConfig
 from quadnav.core.quad_env import VecQuadEnv
@@ -50,5 +52,6 @@ __all__ = [
     "Task", "TaskConfig",
     # dynamics and state conventions
     "Quadrotor", "QuadParams", "STATE_DIM", "ACTION_DIM",
+    "Dynamics", "Randomization", "SensorNoise", "Wind", "get_dynamics", "DYNAMICS_PRESETS",
     "sim_to_state", "state_to_sim", "state_rot", "rot6d_to_rot", "rot_to_quat", "orthonormalize_state",
 ]

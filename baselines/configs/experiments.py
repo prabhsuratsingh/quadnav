@@ -60,13 +60,20 @@ def resolve_stage(args):
     if getattr(args, "suite", None):
         suite = quadnav.spec(args.suite)
         return {"train": suite.train_forest, "motion": suite.train_motion, "task": suite.task, "suite": suite,
-                "eval": {n: (s.forest, s.motion) for n, s in suite.splits.items()}}
+                "eval": {n: (s.forest, s.motion) for n, s in suite.splits.items()}, "dynamics": dynamics(args, suite)}
     if getattr(args, "experiment", None):
-        return experiment(load_config(args.exp_config), args.experiment)
+        return {**experiment(load_config(args.exp_config), args.experiment), "dynamics": dynamics(args)}
     stage = STAGES[args.stage]
     static = MotionConfig()
     return {"train": stage["train"], "motion": static, "eval": {n: (f, static) for n, f in stage["eval"].items()},
-            "task": TaskConfig()}
+            "task": TaskConfig(), "dynamics": dynamics(args)}
+
+
+def dynamics(args, suite=None):
+    """The run's Dynamics: --dynamics, else the suite's, else the default."""
+    if getattr(args, "dynamics", None):
+        return quadnav.get_dynamics(args.dynamics)
+    return suite.dynamics if suite is not None else quadnav.Dynamics()
 
 
 def run_name(args):
@@ -82,5 +89,8 @@ def add_experiment_args(p):
                    help="benchmark suite, e.g. ShapeOOD or QuadNav-ShapeOOD-v1 (overrides --experiment and --stage). "
                         "In-training evals use the first --eval-episodes maps of each frozen test split, and the "
                         "full protocol runs at the end (protocol.json)")
+    p.add_argument("--dynamics", default=None,
+                   help=f"dynamics preset for training and evaluation, one of {sorted(quadnav.DYNAMICS_PRESETS)} "
+                        "(default: the suite's, i.e. the v1 default dynamics)")
     p.add_argument("--protocol-episodes", type=int, default=None,
                    help="episodes per split in the final protocol run (default: the protocol's; fewer = debugging)")

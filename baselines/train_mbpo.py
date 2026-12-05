@@ -51,25 +51,26 @@ def build_envs(args, device):
     identical sequence of episodes per env slot.
     """
     spec = resolve_stage(args)
+    dyn = spec["dynamics"].env_kwargs()
     if "suite" in spec:
         suite = spec["suite"]
         train_maps = load_maps(suite.train_forest, args.train_maps, args.seed, device, suite.train_motion)
         env = VecQuadEnv(train_maps, args.num_envs, task_cfg=suite.task, max_steps=args.max_episode_steps,
-                         seed=args.seed, compile=args.compile, episode_schedule=True)
+                         seed=args.seed, compile=args.compile, episode_schedule=True, **dyn)
         eval_sets = {}
         for name in suite.test_splits:
             bank = suite.load_split(name, device)
             eval_sets[name] = VecQuadEnv(bank, min(args.eval_episodes, len(bank)), task_cfg=suite.task,
                                          max_steps=args.max_episode_steps, start_pos_noise=0.0, start_yaw_noise=0.0,
-                                         seed=1)
+                                         seed=1, **dyn)
         return env, eval_sets
     train_maps = load_maps(spec["train"], args.train_maps, args.seed, device, spec["motion"])
     env = VecQuadEnv(train_maps, args.num_envs, task_cfg=spec["task"], max_steps=args.max_episode_steps,
-                     seed=args.seed, compile=args.compile, episode_schedule=True)
+                     seed=args.seed, compile=args.compile, episode_schedule=True, **dyn)
     eval_sets = {
         name: VecQuadEnv(load_maps(forest, args.eval_episodes, 10_000 + i, device, motion), args.eval_episodes,
                          task_cfg=spec["task"], max_steps=args.max_episode_steps, start_pos_noise=0.0,
-                         start_yaw_noise=0.0, seed=1)
+                         start_yaw_noise=0.0, seed=1, **dyn)
         for i, (name, (forest, motion)) in enumerate(spec["eval"].items())
     }
     return env, eval_sets
@@ -139,7 +140,8 @@ def main(args):
     while steps < args.total_steps:
         if steps < args.warmup_steps:
             action = torch.rand(env.n, 4, device=device) * 2 - 1
-            action[:, 0] = 0.3 * action[:, 0] + env.quad.p.hover_action  # random but mostly airborne
+            m = env.thrust_dims  # random but mostly airborne
+            action[:, m] = 0.3 * action[:, m] + env.quad.p.hover_action
         else:
             action = sac.act(obs)
         out = env.step(action)

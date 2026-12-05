@@ -27,8 +27,8 @@ def run_protocol(args, policy, algo, run_dir, device, env_steps, reset=None):
     suite = quadnav.spec(args.suite)
     result = evaluate_suite(policy, suite, device, episodes=getattr(args, "protocol_episodes", None),
                             track=TRACKS[algo], budget=budget_for(env_steps), env_steps=env_steps, seed=args.seed,
-                            algorithm=algo, reset=reset)
+                            algorithm=algo, reset=reset, dynamics=getattr(args, "dynamics", None))
     path = save_result(result, os.path.join(run_dir, "protocol.json"))
     splits = " ".join(f"{k}={v['success_rate']:.2f}" for k, v in result["splits"].items())
-    print(f"protocol {suite.id} [{result['track']}, {result['budget']}]: score={result['score']:.3f} {splits} -> {path}")
+    print(f"protocol {suite.id} [{result['track']}, {result['budget']}, {result['dynamics']} dynamics]: score={result['score']:.3f} {splits} -> {path}")
     return result

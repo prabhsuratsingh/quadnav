@@ -10,6 +10,8 @@ from quadnav import QuadParams, state_rot
 
 class ScriptedController:
     def __init__(self, params: QuadParams = QuadParams(), max_speed=2.5, kp=1.0, kv=2.5, k_att=8.0, max_acc=6.0):
+        if params.action_mode != "ctbr":
+            raise ValueError("ScriptedController outputs collective thrust and body rates (action_mode='ctbr')")
         self.p = params
         self.max_speed = max_speed
         self.kp, self.kv, self.k_att, self.max_acc = kp, kv, k_att, max_acc

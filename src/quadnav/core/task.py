@@ -76,21 +76,29 @@ class Task:
         c = self.cfg
         return geo.raycast(pos, self.ray_dirs, self._near(pos, map_id, t), c.ray_max, self.maps.z_range)
 
-    def obs(self, state, goal, map_id, t=None):
+    def obs(self, state, goal, map_id, t=None, sensed_state=None, ray_noise=None):
+        """
+        Observations [B, obs_dim]. Rays are cast from the true `state`. With sensor noise,
+        `sensed_state` (the state as sensed) gives the goal, velocity, attitude and rate
+        features, and `ray_noise` maps true ray ranges to sensed ones.
+        """
         c = self.cfg
         pos = state[:, 0:3]
-        rel = goal - pos
+        s = state if sensed_state is None else sensed_state
+        noisy = (lambda d: d) if ray_noise is None else ray_noise
+        rel = goal - s[:, 0:3]
         dist = torch.linalg.vector_norm(rel, dim=-1, keepdim=True)
         goal_feat = torch.cat([rel / dist.clamp(min=1e-6), (dist / c.goal_dist_scale).clamp(max=2.0)], dim=-1)
-        vel = state[:, 3:6] / c.vel_scale
-        rot6d = state[:, 6:12]
-        rate = state[:, 12:15] / c.rate_scale
+        vel = s[:, 3:6] / c.vel_scale
+        rot6d = s[:, 6:12]
+        rate = s[:, 12:15] / c.rate_scale
         if not c.range_rate_obs:
-            rays = 1.0 - self.rays(pos, map_id, t) / c.ray_max  # 0 = free, 1 = touching
+            rays = 1.0 - noisy(self.rays(pos, map_id, t)) / c.ray_max  # 0 = free, 1 = touching
             return torch.cat([goal_feat, vel, rot6d, rate, rays], dim=-1)
         # Rays from the same position at t and t - 1: the difference is due to obstacle motion only.
         t = torch.as_tensor(t, device=self.device).float().expand(pos.shape[0])
         d_now, d_prev = self.rays(torch.cat([pos, pos]), torch.cat([map_id, map_id]), torch.cat([t, t - 1])).chunk(2)
+        d_now, d_prev = noisy(d_now), noisy(d_prev)
         closing = ((d_prev - d_now) / (self.maps.dt * c.range_rate_scale)).clamp(-2.0, 2.0)
         return torch.cat([goal_feat, vel, rot6d, rate, 1.0 - d_now / c.ray_max, closing], dim=-1)
 

@@ -35,6 +35,12 @@ save_result(result, "results/my-agent/ShapeOOD/s0.json")
 uv run python -m quadnav.eval.aggregate "results/**/*.json"     # IQM + 95% bootstrap CIs over seeds
 ```
 
+The dynamics are the v1 default unless you ask for more: physical presets (Crazyflie 2.x, a 5-inch FPV quad), a motor model with per-motor actions, domain randomization, sensor noise, action latency and wind ([docs/DYNAMICS.md](docs/DYNAMICS.md)):
+
+```python
+env = quadnav.make("QuadNav-Forest-v1", num_envs=1024, device="cuda", dynamics="crazyflie-realistic")
+```
+
 Reference agents live in `baselines/` (not part of the package) and run from the repo root:
 
 ```bash

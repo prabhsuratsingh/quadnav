@@ -116,7 +116,8 @@ def run(args, algo, agent_cfg, make_agent, seq_len, cross_episodes, prefill_step
     while steps < args.total_steps:
         if steps < prefill_steps:
             action = torch.rand(env.n, env.action_dim, device=device) * 2 - 1
-            action[:, 0] = 0.3 * action[:, 0] + env.quad.p.hover_action  # random but mostly airborne
+            m = env.thrust_dims  # random but mostly airborne
+            action[:, m] = 0.3 * action[:, m] + env.quad.p.hover_action
         else:
             if device.type == "cuda":
                 torch.cuda.synchronize()  # don't time the queued updates

@@ -8,6 +8,7 @@ Every registered id is a suite (quadnav.suites): "QuadNav-<Suite>-<version>", fo
 
 import torch
 
+from quadnav.core.dynamics import get_dynamics
 from quadnav.core.forest import load_maps
 from quadnav.core.quad_env import VecQuadEnv
 from quadnav.eval.protocol import PROTOCOL
@@ -43,7 +44,8 @@ def _device(device):
     return torch.device(device)
 
 
-def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed=0, cache_dir=None, **env_kwargs):
+def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed=0, cache_dir=None, dynamics=None,
+         **env_kwargs):
     """
     Build the native batched torch env (VecQuadEnv) for a registered id.
 
@@ -52,6 +54,8 @@ def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed
                 splits, which always hold their shipped maps.
     seed:       env seed; also the train maps' seed.
     cache_dir:  save generated train maps there and reuse them on later calls.
+    dynamics:   a preset name ("crazyflie", "fpv5-realistic", ... see quadnav.DYNAMICS_PRESETS), a
+                Dynamics or a QuadParams. Default: the suite's (the v1 suites: the default dynamics).
     env_kwargs: VecQuadEnv overrides (max_steps, start_pos_noise, episode_schedule, task_cfg, ...).
 
     Train envs use the reproducible episode schedule (episode_schedule=True). Test envs
@@ -60,7 +64,8 @@ def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed
     """
     suite = spec(env_id)
     device = _device(device)
-    kwargs = dict(task_cfg=suite.task, max_steps=suite.max_steps, seed=seed)
+    dyn = suite.dynamics if dynamics is None else get_dynamics(dynamics)
+    kwargs = dict(task_cfg=suite.task, max_steps=suite.max_steps, seed=seed, **dyn.env_kwargs())
     if split == "train":
         maps = load_maps(suite.train_forest, num_maps or PROTOCOL.train_maps, seed, device, suite.train_motion,
                          cache_dir=cache_dir)
@@ -72,6 +77,7 @@ def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed
     env = VecQuadEnv(maps, num_envs, **kwargs)
     env.spec = suite
     env.split = split
+    env.dynamics = dyn
     return env
 
 

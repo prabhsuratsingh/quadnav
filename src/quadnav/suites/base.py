@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+from quadnav.core.dynamics import Dynamics
 from quadnav.core.forest import ForestConfig, MapBank
 from quadnav.core.motion import MotionConfig
 from quadnav.core.task import TaskConfig
@@ -54,6 +55,7 @@ class Suite:
     max_steps: int = 300
     description: str = ""
     frozen: bool = False  # frozen suites load only shipped, verified test maps
+    dynamics: Dynamics = field(default_factory=Dynamics)  # the drone and its disturbances (not part of the maps)
 
     def __post_init__(self):
         if "train" in self.splits:

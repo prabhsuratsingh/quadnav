@@ -60,7 +60,7 @@ def _jsonable(x):
 
 @torch.no_grad()
 def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, track="standard", budget=None,
-                   env_steps=None, seed=None, algorithm=None, version=None, reset=None):
+                   env_steps=None, seed=None, algorithm=None, version=None, reset=None, dynamics=None):
     """
     Run the protocol for one trained agent on one suite. Returns a JSON-serializable result.
 
@@ -73,7 +73,10 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
                a run over its budget is rejected.
     reset:     optional callable(env), called before each split's episodes (to reset a
                recurrent policy's state for that split's batch of envs).
+    dynamics:  evaluate under other dynamics than the suite's (a preset name, Dynamics or
+               QuadParams). The result records it and is not a result on the suite itself.
     """
+    from quadnav.core.dynamics import dynamics_name, get_dynamics
     from quadnav.registry import make  # avoid an import cycle (registry -> suites -> protocol)
     from quadnav.suites import LATEST, Suite, get_suite
 
@@ -88,10 +91,11 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
             raise ValueError(f"{env_steps} env steps exceed the {budget} budget of {PROTOCOL.budgets[budget]}")
     splits = list(splits or suite.test_splits)
     n = episodes or PROTOCOL.episodes_per_split
+    dyn = suite.dynamics if dynamics is None else get_dynamics(dynamics)
 
     per_split = {}
     for name in splits:
-        env = make(suite.id, num_envs=n, device=device, split=name)
+        env = make(suite.id, num_envs=n, device=device, split=name, dynamics=dyn)
         if reset is not None:
             reset(env)
         eps = run_episodes(env, policy, torch.arange(n))
@@ -114,6 +118,8 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
         "budget": budget,
         "env_steps": env_steps,
         "episodes_per_split": n,
+        "dynamics": dynamics_name(dyn),
+        "suite_dynamics": dyn == suite.dynamics,
         "partial": n != PROTOCOL.episodes_per_split or set(splits) != set(suite.test_splits),
         "score": sum(successes.values()) / len(successes),
         "in_dist_success": in_dist,

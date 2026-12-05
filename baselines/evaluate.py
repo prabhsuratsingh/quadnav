@@ -39,7 +39,7 @@ def protocol(args, ckpt, device):
     algo = "sac" if ckpt["dynamics"] is None else "mbpo"
     result = evaluate_suite(lambda o, e: sac.act(o, deterministic=True), suite, device, episodes=args.protocol_episodes,
                             track=TRACKS[algo], budget=budget_for(ckpt["steps"]), env_steps=ckpt["steps"],
-                            seed=train_args["seed"], algorithm=algo)
+                            seed=train_args["seed"], algorithm=algo, dynamics=train_args.get("dynamics"))
     path = save_result(result, os.path.join(args.run, f"protocol_{suite.id}.json"))
     print(f"{suite.id} score={result['score']:.3f} gap={result['generalization_gap']} -> {path}")
 
@@ -60,7 +60,8 @@ def main(args):
         # Held-out maps: different seeds from training (seed 20_000+) and from in-training eval (10_000+).
         bank = load_maps(cfg, args.episodes, 20_000 + i, device)
         env = VecQuadEnv(bank, args.episodes, max_steps=train_args["max_episode_steps"],
-                         start_pos_noise=0.0, start_yaw_noise=0.0, seed=2)
+                         start_pos_noise=0.0, start_yaw_noise=0.0, seed=2,
+                         **quadnav.get_dynamics(train_args.get("dynamics")).env_kwargs())
         if sac is None:
             sac = SAC(env.obs_dim, 4, -np.ones(4), np.ones(4), device=device, hidden_dim=train_args["sac_hidden"],
                       critic_layer_norm=not train_args.get("no_critic_ln", False))
