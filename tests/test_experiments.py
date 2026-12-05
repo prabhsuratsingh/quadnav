@@ -8,7 +8,7 @@ import pytest
 
 from quadnav.core.forest import ForestConfig
 
-from baselines.configs.experiments import experiment, load_config, resolve_stage
+from baselines.configs.experiments import experiment, load_config, resolve_stage, run_name
 from baselines.run_experiments import build_jobs, cli_args
 from scripts.summarize_experiments import collect, main as summarize_main, table
 
@@ -32,6 +32,13 @@ def test_unknown_fields_are_rejected():
     bad = {"experiments": {"x": {"forest": {"densty": 0.1}}}}
     with pytest.raises(ValueError, match="densty"):
         experiment(bad, "x")
+
+
+def test_suite_resolves_to_its_frozen_splits():
+    args = argparse.Namespace(suite="ShapeOOD", experiment=None, stage="stage2_open", exp_config=None)
+    spec = resolve_stage(args)
+    assert spec["suite"].id == "QuadNav-ShapeOOD-v1" and spec["eval"]["spheres"][0].shape_mix == {"sphere": 1.0}
+    assert run_name(args) == "QuadNav-ShapeOOD-v1"
 
 
 def test_builtin_stage_still_resolves():

@@ -1,70 +1,33 @@
 """
 Environment ids and `quadnav.make`.
 
-An EnvSpec names a train obstacle distribution and a set of evaluation splits. The
-ids registered here are the research stages of quadnav.suites.STAGES under their
-planned suite names. They are provisional: Phase 2 of docs/PLAN.md freezes the
-suites, ships the eval maps as data files, and may change these definitions.
-
-Map seeds follow the original training code, so `make` builds the same maps:
-the train split uses `seed`, and eval split i (in spec order) uses 10_000 + i.
+Every registered id is a suite (quadnav.suites): "QuadNav-<Suite>-<version>", for example
+"QuadNav-ShapeOOD-v1". `make(id, split="train")` generates train maps from the run seed;
+`make(id, split=<test split>)` loads the split's frozen, checksum-verified maps.
 """
-
-from dataclasses import dataclass, field
 
 import torch
 
-from quadnav.core.forest import ForestConfig, load_maps
-from quadnav.core.motion import MotionConfig
+from quadnav.core.forest import load_maps
 from quadnav.core.quad_env import VecQuadEnv
-from quadnav.core.task import TaskConfig
-from quadnav.suites.stages import STAGES
+from quadnav.eval.protocol import PROTOCOL
+from quadnav.suites import LATEST, Suite, v1
 
-EVAL_SEED_BASE = 10_000
-DEFAULT_TRAIN_MAPS = 500
-
-
-@dataclass
-class EnvSpec:
-    id: str
-    train: ForestConfig
-    eval: dict  # split name -> (ForestConfig, MotionConfig)
-    motion: MotionConfig = field(default_factory=MotionConfig)  # train split
-    task: TaskConfig = None  # default: TaskConfig with range-rate rays iff obstacles move
-    max_steps: int = 300
-    description: str = ""
-
-    def __post_init__(self):
-        if "train" in self.eval:
-            raise ValueError("'train' is reserved for the train split")
-        if self.task is None:
-            self.task = TaskConfig(range_rate_obs=self.motion.dynamic)
-
-    @property
-    def splits(self):
-        return ("train", *self.eval)
-
-    def split(self, name):
-        """-> (ForestConfig, MotionConfig, map seed offset) of a split."""
-        if name == "train":
-            return self.train, self.motion, 0
-        if name not in self.eval:
-            raise ValueError(f"{self.id} has no split {name!r}; splits: {list(self.splits)}")
-        forest, motion = self.eval[name]
-        return forest, motion, EVAL_SEED_BASE + list(self.eval).index(name)
+_REGISTRY: dict[str, Suite] = {}
 
 
-_REGISTRY: dict[str, EnvSpec] = {}
+def register(suite: Suite, override=False):
+    """Register a suite under suite.id. Custom suites without shipped data generate their test maps."""
+    if suite.id in _REGISTRY and not override:
+        raise ValueError(f"{suite.id} is already registered")
+    _REGISTRY[suite.id] = suite
+    return suite
 
 
-def register(spec: EnvSpec, override=False):
-    if spec.id in _REGISTRY and not override:
-        raise ValueError(f"{spec.id} is already registered")
-    _REGISTRY[spec.id] = spec
-    return spec
-
-
-def spec(env_id) -> EnvSpec:
+def spec(env_id) -> Suite:
+    """The Suite behind an env id. A bare suite name ("Forest") means its latest version."""
+    if env_id not in _REGISTRY and f"QuadNav-{env_id}-{LATEST}" in _REGISTRY:
+        env_id = f"QuadNav-{env_id}-{LATEST}"
     if env_id not in _REGISTRY:
         raise ValueError(f"unknown env id {env_id!r}; registered: {list(_REGISTRY)}")
     return _REGISTRY[env_id]
@@ -84,54 +47,36 @@ def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed
     """
     Build the native batched torch env (VecQuadEnv) for a registered id.
 
-    split:      "train" or one of the spec's eval splits.
-    num_maps:   maps in the bank (default: 500 for train, num_envs for an eval split).
-    seed:       env seed; also the train maps' seed. Eval maps have fixed seeds.
-    cache_dir:  save generated maps there and reuse them on later calls.
+    split:      "train", or one of the suite's test splits (suite.test_splits).
+    num_maps:   train maps to generate (default: the protocol's 1000). Ignored for test
+                splits, which always hold their shipped maps.
+    seed:       env seed; also the train maps' seed.
+    cache_dir:  save generated train maps there and reuse them on later calls.
     env_kwargs: VecQuadEnv overrides (max_steps, start_pos_noise, episode_schedule, task_cfg, ...).
 
-    Train envs default to the reproducible episode schedule (episode_schedule=True).
-    Eval envs default to deterministic starts (no start noise). Pin one map per env
-    with env.reset(map_ids=...), or use quadnav.eval.run_episodes.
+    Train envs use the reproducible episode schedule (episode_schedule=True). Test envs
+    start every episode exactly at the map's start, as the protocol requires. Pin one map
+    per env with env.reset(map_ids=...), or use quadnav.eval.run_episodes / evaluate_suite.
     """
-    s = spec(env_id)
-    forest, motion, seed_offset = s.split(split)
-    is_train = split == "train"
-    if num_maps is None:
-        num_maps = DEFAULT_TRAIN_MAPS if is_train else num_envs
-    map_seed = seed if is_train else seed_offset
+    suite = spec(env_id)
     device = _device(device)
-    maps = load_maps(forest, num_maps, map_seed, device, motion, cache_dir=cache_dir)
-    kwargs = dict(task_cfg=s.task, max_steps=s.max_steps, seed=seed)
-    if is_train:
+    kwargs = dict(task_cfg=suite.task, max_steps=suite.max_steps, seed=seed)
+    if split == "train":
+        maps = load_maps(suite.train_forest, num_maps or PROTOCOL.train_maps, seed, device, suite.train_motion,
+                         cache_dir=cache_dir)
         kwargs["episode_schedule"] = True
     else:
+        maps = suite.load_split(split, device)
         kwargs.update(start_pos_noise=0.0, start_yaw_noise=0.0)
     kwargs.update(env_kwargs)
     env = VecQuadEnv(maps, num_envs, **kwargs)
-    env.spec = s
+    env.spec = suite
     env.split = split
     return env
 
 
-# ---------------------------------------------------------------------------
-# Built-in ids (provisional until the Phase 2 freeze).
-# ---------------------------------------------------------------------------
+for _suite in v1.SUITES:
+    register(_suite)
+del _suite
 
-def _from_stage(env_id, stage, description):
-    st = STAGES[stage]
-    static = MotionConfig()
-    return EnvSpec(env_id, train=st["train"], eval={n: (f, static) for n, f in st["eval"].items()},
-                   motion=static, description=f"{description} (stage {stage})")
-
-
-for _args in [
-    ("QuadNav-Open-v1", "stage2_open", "No obstacles: fly to the goal"),
-    ("QuadNav-Forest-v1", "stage3_cylinders", "Cylinder forest"),
-    ("QuadNav-Mixed-v1", "stage4_mixed", "Mixed geometry: cylinders, boxes and spheres"),
-    ("QuadNav-ShapeOOD-v1", "stage5_generalize", "Train on cylinders and boxes, test on unseen shapes"),
-]:
-    register(_from_stage(*_args))
-
-__all__ = ["EnvSpec", "list_envs", "make", "register", "spec"]
-del _args
+__all__ = ["list_envs", "make", "register", "spec"]

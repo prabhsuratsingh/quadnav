@@ -36,6 +36,7 @@ from quadnav.eval import best_episode, run_episodes, save_episode, summarize
 
 from baselines.common.cuda_graph import GraphedStep
 from baselines.common.logger import Logger
+from baselines.common.protocol_eval import run_protocol
 from baselines.common.sequence_buffer import SequenceBuffer
 from baselines.configs.experiments import run_name
 from baselines.train_mbpo import build_envs, set_seed
@@ -170,4 +171,6 @@ def run(args, algo, agent_cfg, make_agent, seq_len, cross_episodes, prefill_step
     logger.close()
     with open(os.path.join(run_dir, "final.json"), "w") as f:
         json.dump(results, f, indent=2)
+    run_protocol(args, lambda obs, e: agent.act(obs, deterministic=True), algo, run_dir, device, steps,
+                 reset=lambda e: agent.reset(torch.ones(e.n, dtype=torch.bool, device=e.device)))
     return results

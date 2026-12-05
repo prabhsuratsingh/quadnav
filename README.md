@@ -2,7 +2,7 @@
 
 A GPU-batched quadrotor navigation benchmark in pure PyTorch. Drones fly through procedurally generated 3D obstacle fields, and the train and test splits differ in obstacle shape, density and motion, to test generalization.
 
-**Status:** pre-release. The environment is packaged as `quadnav`, and the task suites are not frozen yet. See [docs/PLAN.md](docs/PLAN.md) for the roadmap and [docs/original-design.md](docs/original-design.md) for the design rationale.
+**Status:** pre-release. The environment is packaged as `quadnav`, and the v1 task suites, test maps and evaluation protocol are defined ([docs/PROTOCOL.md](docs/PROTOCOL.md)); the freeze becomes final at the first release. See [docs/PLAN.md](docs/PLAN.md) for the roadmap and [docs/original-design.md](docs/original-design.md) for the design rationale.
 
 ```bash
 uv sync --all-extras
@@ -22,10 +22,24 @@ from quadnav.wrappers import make_vec, make_env       # gymnasium adapters (need
 envs = make_vec("QuadNav-Forest-v1", num_envs=64)     # gymnasium.vector.VectorEnv
 ```
 
+Six suites (`Open`, `Forest`, `Mixed`, `ShapeOOD`, `DensityOOD`, `Dynamic`) each train on one obstacle distribution and test on frozen splits that ship with the package. To evaluate a trained policy and aggregate over seeds:
+
+```python
+from quadnav.eval import evaluate_suite, save_result
+result = evaluate_suite(policy, "ShapeOOD", device="cuda", track="standard",
+                        budget="sample_efficiency", env_steps=100_000, seed=0, algorithm="my-agent")
+save_result(result, "results/my-agent/ShapeOOD/s0.json")
+```
+
+```bash
+uv run python -m quadnav.eval.aggregate "results/**/*.json"     # IQM + 95% bootstrap CIs over seeds
+```
+
 Reference agents live in `baselines/` (not part of the package) and run from the repo root:
 
 ```bash
-uv run python -m baselines.train_mbpo --stage stage3_cylinders              # MBPO (--model-free for SAC)
-uv run python -m baselines.train_tdmpc2 --stage stage3_cylinders
+uv run python -m baselines.train_mbpo --suite Forest --total-steps 100000   # MBPO (--model-free for SAC), then the protocol
+uv run python -m baselines.train_tdmpc2 --suite Forest --total-steps 100000
+uv run python -m baselines.train_mbpo --stage stage3_cylinders              # research stages still work
 uv run python -m baselines.run_experiments --profile smoke                   # sweep from baselines/configs/experiments.yaml
 ```

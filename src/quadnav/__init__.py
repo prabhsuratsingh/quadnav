@@ -7,7 +7,7 @@ QuadNav: GPU-batched quadrotor navigation in procedural 3D obstacle fields, in p
     out = env.step(actions)          # dict: obs, reward, terminated, truncated, info, episode, ...
 
 The names exported here are the public API. Also public: quadnav.eval (episode
-rollouts and metrics), quadnav.suites, quadnav.wrappers (gymnasium adapters,
+rollouts, metrics, the benchmark protocol and aggregation), quadnav.suites, quadnav.wrappers (gymnasium adapters,
 needs the `gym` extra) and quadnav.viz (MuJoCo replay, needs the `viz` extra).
 quadnav.core is the implementation and may change without notice.
 """
@@ -31,7 +31,8 @@ from quadnav.core.quadrotor import (
     state_to_sim,
 )
 from quadnav.core.task import Task, TaskConfig
-from quadnav.registry import EnvSpec, list_envs, make, register, spec
+from quadnav.registry import list_envs, make, register, spec
+from quadnav.suites import Split, Suite, get_suite, list_suites
 
 try:
     __version__ = version("quadnav")
@@ -40,7 +41,9 @@ except PackageNotFoundError:  # running from a source tree without installing
 
 __all__ = [
     # environments
-    "make", "list_envs", "spec", "register", "EnvSpec", "VecQuadEnv",
+    "make", "list_envs", "spec", "register", "VecQuadEnv",
+    # task suites (frozen train/test splits)
+    "Suite", "Split", "get_suite", "list_suites",
     # maps and obstacles
     "ForestConfig", "ForestGenerator", "MapBank", "MotionConfig", "load_maps", "geometry",
     # task functions (observation, reward, termination)

@@ -77,7 +77,8 @@ def summarize(episodes):
         return float(np.mean([e[key] for e in episodes]))
 
     lengths = np.array([len(e["actions"]) for e in episodes])
-    path = [np.linalg.norm(np.diff(e["states"][:, :3], axis=0), axis=1).sum() for e in episodes]
+    path = np.array([np.linalg.norm(np.diff(e["states"][:, :3], axis=0), axis=1).sum() for e in episodes])
+    straight = np.array([np.linalg.norm(e["goal"] - e["states"][0, :3]) for e in episodes])
     succ = np.array([e["success"] for e in episodes])
     return {
         "episodes": len(episodes),
@@ -89,6 +90,8 @@ def summarize(episodes):
         "min_clearance": float(np.mean([e["clearance"].min() for e in episodes])),
         "path_length": float(np.mean(path)),
         "time_to_goal": float(np.mean(lengths[succ]) * episodes[0]["dt"]) if succ.any() else float("nan"),
+        # Flown path length over the straight start-goal distance, successful episodes only (1 = straight line).
+        "path_ratio": float(np.mean(path[succ] / np.maximum(straight[succ], 1e-6))) if succ.any() else float("nan"),
         "control_effort": float(np.mean([(e["actions"][:, 1:] ** 2).sum(-1).mean() for e in episodes])),
     }
 

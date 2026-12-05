@@ -22,6 +22,7 @@ from quadnav.suites import STAGES
 
 from baselines.common.logger import Logger
 from baselines.common.model_diagnostics import kstep_error, prediction_fans
+from baselines.common.protocol_eval import run_protocol
 from baselines.common.replay_buffer import ReplayBuffer
 from baselines.configs.experiments import add_experiment_args, resolve_stage, run_name
 from baselines.dynamics.ensemble import EnsembleDynamics
@@ -44,11 +45,24 @@ def load_maps(forest_cfg, num_maps, seed, device, motion_cfg=None, cache_dir=MAP
 
 def build_envs(args, device):
     """
-    Train env + eval env sets for a stage or YAML experiment. Shared by all trainers,
-    so every algorithm gets identical maps (train: seed; eval set i: 10_000 + i) and,
-    through the episode schedule, the identical sequence of episodes per env slot.
+    Train env + eval env sets for a suite, stage or YAML experiment. Shared by all trainers,
+    so every algorithm gets identical maps (train: seed; eval sets: a suite's frozen test
+    splits, else eval set i from seed 10_000 + i) and, through the episode schedule, the
+    identical sequence of episodes per env slot.
     """
     spec = resolve_stage(args)
+    if "suite" in spec:
+        suite = spec["suite"]
+        train_maps = load_maps(suite.train_forest, args.train_maps, args.seed, device, suite.train_motion)
+        env = VecQuadEnv(train_maps, args.num_envs, task_cfg=suite.task, max_steps=args.max_episode_steps,
+                         seed=args.seed, compile=args.compile, episode_schedule=True)
+        eval_sets = {}
+        for name in suite.test_splits:
+            bank = suite.load_split(name, device)
+            eval_sets[name] = VecQuadEnv(bank, min(args.eval_episodes, len(bank)), task_cfg=suite.task,
+                                         max_steps=args.max_episode_steps, start_pos_noise=0.0, start_yaw_noise=0.0,
+                                         seed=1)
+        return env, eval_sets
     train_maps = load_maps(spec["train"], args.train_maps, args.seed, device, spec["motion"])
     env = VecQuadEnv(train_maps, args.num_envs, task_cfg=spec["task"], max_steps=args.max_episode_steps,
                      seed=args.seed, compile=args.compile, episode_schedule=True)
@@ -169,6 +183,7 @@ def main(args):
     logger.close()
     with open(os.path.join(run_dir, "final.json"), "w") as f:
         json.dump(results, f, indent=2)
+    run_protocol(args, lambda obs, env: sac.act(obs, deterministic=True), algo, run_dir, device, steps)
 
 
 def parse_args(argv=None):

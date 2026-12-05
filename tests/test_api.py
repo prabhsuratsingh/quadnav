@@ -15,9 +15,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 def test_registry():
     ids = quadnav.list_envs()
-    assert {"QuadNav-Open-v1", "QuadNav-Forest-v1", "QuadNav-Mixed-v1", "QuadNav-ShapeOOD-v1"} <= set(ids)
+    assert {f"QuadNav-{n}-v1" for n in ("Open", "Forest", "Mixed", "ShapeOOD", "DensityOOD", "Dynamic")} <= set(ids)
     s = quadnav.spec("QuadNav-ShapeOOD-v1")
-    assert s.splits[0] == "train" and "spheres" in s.splits
+    assert s.test_splits[0] == "in_dist" and "spheres" in s.test_splits
+    assert quadnav.spec("ShapeOOD") is s  # bare name = latest version
     with pytest.raises(ValueError, match="unknown env id"):
         quadnav.make("QuadNav-Nope-v1")
     with pytest.raises(ValueError, match="already registered"):
@@ -34,22 +35,23 @@ def test_make_train_env():
     assert out["reward"].shape == (4,) and out["obs"].shape == obs.shape
 
 
-def test_make_matches_training_code_maps():
-    """make() builds the maps the training code builds (train: seed; eval split i: 10_000 + i)."""
+def test_make_train_and_test_maps():
+    """Train maps come from the run seed; test splits are the shipped, frozen maps."""
     s = quadnav.spec("QuadNav-Forest-v1")
     train = quadnav.make("QuadNav-Forest-v1", num_envs=2, num_maps=2, seed=3)
-    assert torch.equal(train.maps.obstacles, quadnav.MapBank.generate(s.train, 2, seed=3).obstacles)
-    ev = quadnav.make("QuadNav-Forest-v1", num_envs=2, split="cylinders_dense")
-    forest, _ = s.eval["cylinders_dense"]
-    assert torch.equal(ev.maps.obstacles, quadnav.MapBank.generate(forest, 2, seed=10_001).obstacles)
-    assert ev.start_pos_noise == 0.0 and not ev.episode_schedule
+    assert torch.equal(train.maps.obstacles, quadnav.MapBank.generate(s.train_forest, 2, seed=3).obstacles)
+    ev = quadnav.make("QuadNav-Forest-v1", num_envs=2, split="dense")
+    assert len(ev.maps) == 100 and torch.equal(ev.maps.obstacles, s.load_split("dense").obstacles)
+    assert ev.start_pos_noise == 0.0 and ev.start_yaw_noise == 0.0 and not ev.episode_schedule
+    dyn = quadnav.make("QuadNav-Dynamic-v1", num_envs=2, split="fast")
+    assert dyn.maps.dynamic and dyn.task.cfg.range_rate_obs and dyn.obs_dim == 16 + 2 * 64
 
 
 def test_make_eval_split_runs_episodes():
-    env = quadnav.make("QuadNav-Open-v1", num_envs=3, split="open", max_steps=20)
+    env = quadnav.make("QuadNav-Open-v1", num_envs=3, split="in_dist", max_steps=20)
     eps = run_episodes(env, lambda obs, e: torch.zeros(e.n, 4), torch.arange(3))
     assert summarize(eps)["episodes"] == 3
-    with pytest.raises(ValueError, match="no split"):
+    with pytest.raises(ValueError, match="no test split"):
         quadnav.make("QuadNav-Open-v1", split="cylinders")
 
 

@@ -1,0 +1,183 @@
+{
+  "version": "v1",
+  "episodes_per_split": 100,
+  "generated_with": {
+    "quadnav": "0.0.1",
+    "torch": "2.11.0+cu128",
+    "numpy": "2.5.2",
+    "check_device": "cpu",
+    "date": "2026-12-03"
+  },
+  "splits": {
+    "DensityOOD/dense": {
+      "file": "DensityOOD/dense.npz",
+      "arrays_sha256": "14c227aaddf6e33197dd14b6e9d73330785ae9ffcf361bd5ff82f1f9e643fb46",
+      "seed": 100501,
+      "num_maps": 100,
+      "config_hash": "135ad244de7e5439",
+      "mean_obstacles": 33.4900016784668,
+      "dynamic": false,
+      "sha256": "4163ba5e1f46c0c9d2a16389d160b2086966378dfe3ae391555e9fc901508a3d"
+    },
+    "DensityOOD/in_dist": {
+      "file": "DensityOOD/in_dist.npz",
+      "arrays_sha256": "f23b265bf765ab1509afc4ab3d52ac0df6e0f10f84f8a272578716805191ed82",
+      "seed": 100500,
+      "num_maps": 100,
+      "config_hash": "1b940b553bc20ab3",
+      "mean_obstacles": 23.15999984741211,
+      "dynamic": false,
+      "sha256": "59c4fb4ab3f54e6cb1ea237f27e15930b57b96e22ebab33a70fe31e22b7c8ed4"
+    },
+    "DensityOOD/very_dense": {
+      "file": "DensityOOD/very_dense.npz",
+      "arrays_sha256": "1e8cf15e2bb538d6504f20eb858c0f1426c90039a040015f0fefb30eee28008d",
+      "seed": 100502,
+      "num_maps": 100,
+      "config_hash": "c2ea668f00f1a35b",
+      "mean_obstacles": 42.5099983215332,
+      "dynamic": false,
+      "sha256": "763a05a06c37df345f9c60299adb85d2453856c1d059f25ae88ff2ef0597e811"
+    },
+    "Dynamic/fast": {
+      "file": "Dynamic/fast.npz",
+      "arrays_sha256": "993c094ddef9f1a32f9b2de2b8c51d7b343a2a58035a8d5109dc47057e57665e",
+      "seed": 100601,
+      "num_maps": 100,
+      "config_hash": "4df7bfa47c7802dc",
+      "mean_obstacles": 20.850000381469727,
+      "dynamic": true,
+      "sha256": "09ba0c294b6dda3834cc3c229f98159276bb5fe46a9b1db4758d2fab30e6e18c"
+    },
+    "Dynamic/fast_tumble": {
+      "file": "Dynamic/fast_tumble.npz",
+      "arrays_sha256": "e217bb88051d837a86874eb41221a6df2d80edfa045653a7d448dd8af258aa23",
+      "seed": 100602,
+      "num_maps": 100,
+      "config_hash": "bb455052afd8dba3",
+      "mean_obstacles": 21.219999313354492,
+      "dynamic": true,
+      "sha256": "6aabd1fa209174fc2f40094e9fe133e3e243e2c4dda13b60e0935eb8c1c5dc3d"
+    },
+    "Dynamic/in_dist": {
+      "file": "Dynamic/in_dist.npz",
+      "arrays_sha256": "b09d60b6950ecbeb0a1cc0ce668b8e25bed5697ed3aba8a89e3e9c5206a05220",
+      "seed": 100600,
+      "num_maps": 100,
+      "config_hash": "3fc9f90af036d070",
+      "mean_obstacles": 20.219999313354492,
+      "dynamic": true,
+      "sha256": "320dadf8aba12cab39cb5768097c3335bc09a89579d619c3dea31ef45e4b72b9"
+    },
+    "Forest/dense": {
+      "file": "Forest/dense.npz",
+      "arrays_sha256": "061e0942b142a660c6a58caf7adbde6674b7732574f5a5b0fcccf44f250fc4e7",
+      "seed": 100201,
+      "num_maps": 100,
+      "config_hash": "5ac4eb9474392ea1",
+      "mean_obstacles": 33.47999954223633,
+      "dynamic": false,
+      "sha256": "e48f2aefd20b6a5e681da4b5cf9dfdc65f04e7d1b2a140812954711c01c40f79"
+    },
+    "Forest/in_dist": {
+      "file": "Forest/in_dist.npz",
+      "arrays_sha256": "219265040f2aff0ac62c3668eb07f362fc37d712b1ec35dd6a601f9a6ed97b5e",
+      "seed": 100200,
+      "num_maps": 100,
+      "config_hash": "06074c58213f394f",
+      "mean_obstacles": 22.920000076293945,
+      "dynamic": false,
+      "sha256": "5ec70d2ee86ee2bcf5b8bb769653b621be08c4991f6cf3808425686269e19b97"
+    },
+    "Mixed/all_shapes": {
+      "file": "Mixed/all_shapes.npz",
+      "arrays_sha256": "42f900323674be731e5c08c3cc7900b3a385714410aadc1ad630a477e1ea353b",
+      "seed": 100301,
+      "num_maps": 100,
+      "config_hash": "6ebf0b2a313dc144",
+      "mean_obstacles": 22.670000076293945,
+      "dynamic": false,
+      "sha256": "8943fbfad7ac1cd320932385ab2a2be939b05567d144ea24c131547f87b32d75"
+    },
+    "Mixed/in_dist": {
+      "file": "Mixed/in_dist.npz",
+      "arrays_sha256": "0ff0b8beabc11ec936dd143216ab7ab00daa6b46333ce520fc987c6629c422f3",
+      "seed": 100300,
+      "num_maps": 100,
+      "config_hash": "be975369e37867d8",
+      "mean_obstacles": 23.149999618530273,
+      "dynamic": false,
+      "sha256": "2c4869c35ed978e89d88bb0c2dbc93c529325fb172be15950370addc62c6fd55"
+    },
+    "Open/in_dist": {
+      "file": "Open/in_dist.npz",
+      "arrays_sha256": "9acac9aacdf75d6a7f656588373eabfe1f2a6875e1d1c152cb597f27e2b36466",
+      "seed": 100100,
+      "num_maps": 100,
+      "config_hash": "94a4743fe5b61c0d",
+      "mean_obstacles": 0.0,
+      "dynamic": false,
+      "sha256": "80d1dc921ac3fc390a0fa34c8d2e1e38da1786abf4f3821b7f9b4b5cf580000e"
+    },
+    "ShapeOOD/all_shapes": {
+      "file": "ShapeOOD/all_shapes.npz",
+      "arrays_sha256": "6750743282455310c9787172370737e6cb1dc2f9c442cacd607f49d50a502bae",
+      "seed": 100404,
+      "num_maps": 100,
+      "config_hash": "085d85fbd1642195",
+      "mean_obstacles": 22.170000076293945,
+      "dynamic": false,
+      "sha256": "495b3df587a86eec8bd062b4cc612e715a5f6d7bc0ec44907a8727769ff08ed2"
+    },
+    "ShapeOOD/all_shapes_dense": {
+      "file": "ShapeOOD/all_shapes_dense.npz",
+      "arrays_sha256": "fe857ca189c708e4ff02d1ca12e29ea654cda155838bd6b436ae5393c49e4623",
+      "seed": 100405,
+      "num_maps": 100,
+      "config_hash": "6f052da1c5270c5a",
+      "mean_obstacles": 31.3700008392334,
+      "dynamic": false,
+      "sha256": "99513d03667a708676b60404c205f547f9cf63b6ce674bb33c5159c4c7a1f39b"
+    },
+    "ShapeOOD/capsules": {
+      "file": "ShapeOOD/capsules.npz",
+      "arrays_sha256": "756572efac26b6e8e3552078f33f3afec238eb2337eababc90a1ebf75b6ac7f8",
+      "seed": 100403,
+      "num_maps": 100,
+      "config_hash": "93f96e4ce0eddd78",
+      "mean_obstacles": 21.709999084472656,
+      "dynamic": false,
+      "sha256": "38d0701edafcc7511b250adaa9cdca1b409a429cf5bfda65d8ea7125baf60618"
+    },
+    "ShapeOOD/ellipsoids": {
+      "file": "ShapeOOD/ellipsoids.npz",
+      "arrays_sha256": "7dc73cfd0ef61c501953644d4c2b49d5ccdfe5ed96a4aae12a9fc0323ea78356",
+      "seed": 100402,
+      "num_maps": 100,
+      "config_hash": "41a78debafdeae0d",
+      "mean_obstacles": 19.549999237060547,
+      "dynamic": false,
+      "sha256": "bd77442dedb89850093b51880100ee2b25e6e9e82d5cec9454ad7f7250a5fd21"
+    },
+    "ShapeOOD/in_dist": {
+      "file": "ShapeOOD/in_dist.npz",
+      "arrays_sha256": "54d62a09802d9eb460fefe5e8ad12773eca2609ff903d674c4adf5c015a94028",
+      "seed": 100400,
+      "num_maps": 100,
+      "config_hash": "5bfe4769864e323a",
+      "mean_obstacles": 22.530000686645508,
+      "dynamic": false,
+      "sha256": "65edf80c4fd1d74e25bcba647cc093afc3b20897f446b67eacce3bf2e9788460"
+    },
+    "ShapeOOD/spheres": {
+      "file": "ShapeOOD/spheres.npz",
+      "arrays_sha256": "bc226cd34e91caed57654453152e04459516d4204dbd359a66557d9b10eb3ec0",
+      "seed": 100401,
+      "num_maps": 100,
+      "config_hash": "f2913c54de854d7b",
+      "mean_obstacles": 22.649999618530273,
+      "dynamic": false,
+      "sha256": "5a43e4ca8fa9c6662d7b202eb38ac492c76c47e3aec2c392df06e5e268d0f027"
+    }
+  }
+}

@@ -1,6 +1,8 @@
 """
-Evaluate a trained checkpoint on any stage's evaluation sets.
+Evaluate a trained SAC / MBPO checkpoint on any stage's evaluation sets, or run the
+benchmark protocol on a suite (writes <run>/protocol_<suite id>.json).
 
+    python -m baselines.evaluate --run runs/forest_mbpo --suite Forest
     python -m baselines.evaluate --run runs/s5_mbpo --test-stage stage5_generalize --episodes 100
     python -m baselines.evaluate --run runs/s5_mbpo --test-stage stage5_generalize --videos 2
 """
@@ -12,19 +14,41 @@ import os
 import numpy as np
 import torch
 
+import quadnav
 from quadnav import VecQuadEnv
 from quadnav.eval import run_episodes, save_episode, summarize
 from quadnav.suites import STAGES
 
 from baselines.common.model_diagnostics import kstep_error, prediction_fans
+from baselines.common.protocol_eval import TRACKS, budget_for
 from baselines.dynamics.ensemble import EnsembleDynamics
 from baselines.sac.sac import SAC
 from baselines.train_mbpo import load_maps
 
 
+def protocol(args, ckpt, device):
+    """Run the benchmark protocol on args.suite with the checkpoint's SAC policy."""
+    from quadnav.eval import evaluate_suite, save_result
+
+    train_args = ckpt["args"]
+    suite = quadnav.spec(args.suite)
+    obs_dim = quadnav.make(suite.id, num_envs=1, device=device, split=suite.test_splits[0]).obs_dim
+    sac = SAC(obs_dim, 4, -np.ones(4), np.ones(4), device=device, hidden_dim=train_args["sac_hidden"],
+              critic_layer_norm=not train_args.get("no_critic_ln", False))
+    sac.load_state_dict(ckpt["sac"])
+    algo = "sac" if ckpt["dynamics"] is None else "mbpo"
+    result = evaluate_suite(lambda o, e: sac.act(o, deterministic=True), suite, device, episodes=args.protocol_episodes,
+                            track=TRACKS[algo], budget=budget_for(ckpt["steps"]), env_steps=ckpt["steps"],
+                            seed=train_args["seed"], algorithm=algo)
+    path = save_result(result, os.path.join(args.run, f"protocol_{suite.id}.json"))
+    print(f"{suite.id} score={result['score']:.3f} gap={result['generalization_gap']} -> {path}")
+
+
 def main(args):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     ckpt = torch.load(os.path.join(args.run, "checkpoint.pt"), map_location=device, weights_only=False)
+    if args.suite:
+        return protocol(args, ckpt, device)
     train_args = ckpt["args"]
     test_stage = args.test_stage or train_args["stage"]
 
@@ -76,4 +100,6 @@ if __name__ == "__main__":
     p.add_argument("--episodes", type=int, default=100)
     p.add_argument("--save", type=int, default=4)
     p.add_argument("--videos", type=int, default=0)
+    p.add_argument("--suite", default=None, help="run the benchmark protocol on this suite instead of a stage")
+    p.add_argument("--protocol-episodes", type=int, default=None, help="episodes per split (debugging only)")
     main(p.parse_args())

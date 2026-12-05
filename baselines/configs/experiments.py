@@ -3,14 +3,16 @@ Experiment definitions from baselines/configs/experiments.yaml.
 
 An experiment is a train forest + obstacle motion + named eval sets (each an
 override of the train forest/motion) + task overrides. Every trainer resolves its
-environment through `resolve_stage(args)`, either from a YAML experiment
-(--exp-config, --experiment) or from a built-in stage in quadnav.suites.STAGES (--stage).
+environment through `resolve_stage(args)`: from a benchmark suite (--suite, whose eval
+sets are the suite's frozen test splits), a YAML experiment (--exp-config, --experiment),
+or a built-in research stage in quadnav.suites.STAGES (--stage).
 """
 
 import dataclasses
 
 import yaml
 
+import quadnav
 from quadnav import ForestConfig, MotionConfig, TaskConfig
 from quadnav.suites import STAGES
 
@@ -54,7 +56,11 @@ def experiment(cfg, name):
 
 
 def resolve_stage(args):
-    """Environment spec for a trainer's args (YAML experiment if given, else a built-in stage)."""
+    """Environment spec for a trainer's args (suite, else YAML experiment, else a built-in stage)."""
+    if getattr(args, "suite", None):
+        suite = quadnav.spec(args.suite)
+        return {"train": suite.train_forest, "motion": suite.train_motion, "task": suite.task, "suite": suite,
+                "eval": {n: (s.forest, s.motion) for n, s in suite.splits.items()}}
     if getattr(args, "experiment", None):
         return experiment(load_config(args.exp_config), args.experiment)
     stage = STAGES[args.stage]
@@ -64,9 +70,17 @@ def resolve_stage(args):
 
 
 def run_name(args):
+    if getattr(args, "suite", None):
+        return quadnav.spec(args.suite).id
     return args.experiment or args.stage
 
 
 def add_experiment_args(p):
     p.add_argument("--exp-config", default=DEFAULT_CONFIG, help="YAML with experiment definitions")
     p.add_argument("--experiment", default=None, help="experiment name in --exp-config (overrides --stage)")
+    p.add_argument("--suite", default=None,
+                   help="benchmark suite, e.g. ShapeOOD or QuadNav-ShapeOOD-v1 (overrides --experiment and --stage). "
+                        "In-training evals use the first --eval-episodes maps of each frozen test split, and the "
+                        "full protocol runs at the end (protocol.json)")
+    p.add_argument("--protocol-episodes", type=int, default=None,
+                   help="episodes per split in the final protocol run (default: the protocol's; fewer = debugging)")
