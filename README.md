@@ -41,6 +41,18 @@ The dynamics are the v1 default unless you ask for more: physical presets (Crazy
 env = quadnav.make("QuadNav-Forest-v1", num_envs=1024, device="cuda", dynamics="crazyflie-realistic")
 ```
 
+Policies observe 64 range rays by default, or a body-mounted depth image, or (privileged track) the nearest obstacles' geometry ([docs/OBSERVATIONS.md](docs/OBSERVATIONS.md)):
+
+```python
+env = quadnav.make("QuadNav-Forest-v1", num_envs=1024, device="cuda", obs_mode="depth")   # or "state+map"
+```
+
+```bash
+uv run python -m scripts.demo_scripted --suite Forest --maps 8 --out runs/demo   # fly episodes, save .npz + videos
+uv run python -m quadnav.viz.replay runs/demo/episode_000.npz --rays             # MuJoCo viewer
+uv run python -m scripts.show_obs --suite Forest --obs-mode depth --out runs/obs.png   # what the policy sees
+```
+
 Reference agents live in `baselines/` (not part of the package) and run from the repo root:
 
 ```bash

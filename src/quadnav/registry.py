@@ -6,6 +6,8 @@ Every registered id is a suite (quadnav.suites): "QuadNav-<Suite>-<version>", fo
 `make(id, split=<test split>)` loads the split's frozen, checksum-verified maps.
 """
 
+from dataclasses import replace
+
 import torch
 
 from quadnav.core.dynamics import get_dynamics
@@ -45,7 +47,7 @@ def _device(device):
 
 
 def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed=0, cache_dir=None, dynamics=None,
-         **env_kwargs):
+         obs_mode=None, **env_kwargs):
     """
     Build the native batched torch env (VecQuadEnv) for a registered id.
 
@@ -56,20 +58,23 @@ def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed
     cache_dir:  save generated train maps there and reuse them on later calls.
     dynamics:   a preset name ("crazyflie", "fpv5-realistic", ... see quadnav.DYNAMICS_PRESETS), a
                 Dynamics or a QuadParams. Default: the suite's (the v1 suites: the default dynamics).
+    obs_mode:   "rays" (default), "depth" or "state+map" (privileged); see quadnav.core.task.
     env_kwargs: VecQuadEnv overrides (max_steps, start_pos_noise, episode_schedule, task_cfg, ...).
 
-    Train envs use the reproducible episode schedule (episode_schedule=True). Test envs
-    start every episode exactly at the map's start, as the protocol requires. Pin one map
+    Train envs use the reproducible episode schedule (episode_schedule=True) and start at a
+    yaw within the suite's train_start_yaw (v1: +-30 deg) of the goal direction. Test envs
+    start every episode exactly at the map's start, facing the goal, as the protocol requires. Pin one map
     per env with env.reset(map_ids=...), or use quadnav.eval.run_episodes / evaluate_suite.
     """
     suite = spec(env_id)
     device = _device(device)
     dyn = suite.dynamics if dynamics is None else get_dynamics(dynamics)
-    kwargs = dict(task_cfg=suite.task, max_steps=suite.max_steps, seed=seed, **dyn.env_kwargs())
+    task_cfg = suite.task if obs_mode is None else replace(suite.task, obs_mode=obs_mode)
+    kwargs = dict(task_cfg=task_cfg, max_steps=suite.max_steps, seed=seed, **dyn.env_kwargs())
     if split == "train":
         maps = load_maps(suite.train_forest, num_maps or PROTOCOL.train_maps, seed, device, suite.train_motion,
                          cache_dir=cache_dir)
-        kwargs["episode_schedule"] = True
+        kwargs.update(episode_schedule=True, start_yaw_noise=suite.train_start_yaw)
     else:
         maps = suite.load_split(split, device)
         kwargs.update(start_pos_noise=0.0, start_yaw_noise=0.0)

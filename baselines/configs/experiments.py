@@ -9,6 +9,7 @@ or a built-in research stage in quadnav.suites.STAGES (--stage).
 """
 
 import dataclasses
+from dataclasses import replace
 
 import yaml
 
@@ -57,6 +58,13 @@ def experiment(cfg, name):
 
 def resolve_stage(args):
     """Environment spec for a trainer's args (suite, else YAML experiment, else a built-in stage)."""
+    spec = _resolve_stage(args)
+    if getattr(args, "obs_mode", None):
+        spec["task"] = replace(spec["task"], obs_mode=args.obs_mode)
+    return spec
+
+
+def _resolve_stage(args):
     if getattr(args, "suite", None):
         suite = quadnav.spec(args.suite)
         return {"train": suite.train_forest, "motion": suite.train_motion, "task": suite.task, "suite": suite,
@@ -92,5 +100,7 @@ def add_experiment_args(p):
     p.add_argument("--dynamics", default=None,
                    help=f"dynamics preset for training and evaluation, one of {sorted(quadnav.DYNAMICS_PRESETS)} "
                         "(default: the suite's, i.e. the v1 default dynamics)")
+    p.add_argument("--obs-mode", default=None, choices=["rays", "depth", "state+map"],
+                   help="observation: rays (default), a depth image, or the privileged state+map")
     p.add_argument("--protocol-episodes", type=int, default=None,
                    help="episodes per split in the final protocol run (default: the protocol's; fewer = debugging)")

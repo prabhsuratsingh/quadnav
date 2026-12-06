@@ -186,19 +186,32 @@ def sdf(points, obstacles, z_bounds=None):
     return d
 
 
+def nearest_indices(positions, obstacles, k):
+    """
+    Indices [B, min(k, O)] of the k obstacles whose bounding spheres are closest to each
+    position, nearest first (all of them, in their stored order, if there are at most k).
+    """
+    o = obstacles.shape[1]
+    if o <= k:
+        return torch.arange(o, device=obstacles.device).expand(obstacles.shape[0], o)
+    centre_dist = torch.linalg.vector_norm(obstacles[..., I_CENTER] - positions[:, None, :], dim=-1)
+    lower = centre_dist - obstacles[..., I_BRAD]
+    lower = torch.where(obstacles[..., I_ACTIVE] > 0.5, lower, torch.full_like(lower, FAR))
+    return lower.topk(k, dim=1, largest=False).indices
+
+
+def gather_obstacles(obstacles, idx):
+    return obstacles.gather(1, idx[..., None].expand(-1, -1, obstacles.shape[-1]))
+
+
 def nearest_obstacles(positions, obstacles, k):
     """
     Keep the k obstacles whose bounding spheres are closest to each position.
     positions [B, 3], obstacles [B, O, D] -> [B, min(k, O), D]
     """
-    o = obstacles.shape[1]
-    if o <= k:
+    if obstacles.shape[1] <= k:
         return obstacles
-    centre_dist = torch.linalg.vector_norm(obstacles[..., I_CENTER] - positions[:, None, :], dim=-1)
-    lower = centre_dist - obstacles[..., I_BRAD]
-    lower = torch.where(obstacles[..., I_ACTIVE] > 0.5, lower, torch.full_like(lower, FAR))
-    idx = lower.topk(k, dim=1, largest=False).indices
-    return obstacles.gather(1, idx[..., None].expand(-1, -1, obstacles.shape[-1]))
+    return gather_obstacles(obstacles, nearest_indices(positions, obstacles, k))
 
 
 # ---------------------------------------------------------------------------

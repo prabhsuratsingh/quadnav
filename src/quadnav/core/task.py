@@ -5,14 +5,36 @@ Observation, reward and termination as pure batched functions of
 The real environment and MBPO's model rollouts both call these. That is the
 core of the hybrid design: the learned model only ever predicts the 15-D drone
 state, and everything that depends on geometry is computed exactly.
+
+Observation modes (TaskConfig.obs_mode). Every observation is a flat vector that
+starts with the same 16 proprioceptive features (goal direction and distance,
+velocity, rot6d attitude, body rates); `Task.obs_layout` names the slices.
+
+    "rays"       (default) num_rays ranges on a fixed world-frame Fibonacci sphere.
+    "depth"      a low-resolution pinhole depth image from a forward-looking camera
+                 fixed to the body, row-major [H, W], top row first.
+    "state+map"  privileged: arena bounds and the nearest obstacles' geometry and
+                 velocity, for the privileged track and oracle planners.
+
+With range_rate_obs (moving obstacles), "rays" and "depth" append the per-ray (or
+per-pixel) closing speed caused by obstacle motion; "state+map" has the obstacle
+velocities instead.
 """
 
+import math
 from dataclasses import dataclass
 
 import torch
+import torch.nn.functional as F
 
 from quadnav.core import geometry as geo
 from quadnav.core.quadrotor import state_rot
+
+OBS_MODES = ("rays", "depth", "state+map")
+PROPRIO_DIM = 16
+ARENA_FEATURES = 6  # distance to floor, ceiling, and the four walls
+MAP_FEATURES = 21  # per obstacle: rel. center 3, half extents 3, rot6d 6, shape one-hot 5, active 1, velocity 3
+RAY_CHUNK = 128  # directions per raycast call (bounds memory for depth images)
 
 
 @dataclass
@@ -46,6 +68,39 @@ class TaskConfig:
     range_rate_obs: bool = False
     range_rate_scale: float = 2.0  # m/s mapped to 1
 
+    # Observation mode and its sensors.
+    obs_mode: str = "rays"
+    depth_res: tuple = (32, 24)  # width, height in pixels
+    depth_hfov: float = 90.0  # horizontal field of view [deg]
+    depth_pitch: float = 10.0  # camera tilted up from the body x axis [deg] (scripts/review_camera.py)
+    depth_max: float = 5.0  # [m]; farther (or nothing) reads as depth_max
+    map_obstacles: int = 16  # nearest obstacles in a "state+map" observation
+    map_scale: float = 5.0  # metres mapped to 1 in "state+map" positions
+
+    def __post_init__(self):
+        if self.obs_mode not in OBS_MODES:
+            raise ValueError(f"obs_mode must be one of {OBS_MODES}, got {self.obs_mode!r}")
+
+
+def camera_dirs(cfg: TaskConfig, device="cpu"):
+    """
+    Unit ray directions [H * W, 3] of the depth camera in the body frame (x forward,
+    y left, z up), row-major from the top-left pixel, and each ray's cosine to the
+    optical axis [H * W].
+    """
+    w, h = cfg.depth_res
+    tx = math.tan(math.radians(cfg.depth_hfov) / 2)
+    ty = tx * h / w
+    u = (2 * (torch.arange(w, dtype=torch.float32) + 0.5) / w - 1) * tx  # right is +u
+    v = (2 * (torch.arange(h, dtype=torch.float32) + 0.5) / h - 1) * ty  # down is +v
+    vv, uu = torch.meshgrid(v, u, indexing="ij")
+    d = torch.stack([torch.ones_like(uu), -uu, -vv], -1).reshape(-1, 3)
+    d = d / torch.linalg.vector_norm(d, dim=-1, keepdim=True)
+    cos = d[:, 0].clone()  # before the camera tilt, the optical axis is x
+    p = math.radians(cfg.depth_pitch)  # tilt up: rotate about body y by -pitch
+    rot = torch.tensor([[math.cos(p), 0.0, -math.sin(p)], [0.0, 1.0, 0.0], [math.sin(p), 0.0, math.cos(p)]])
+    return (d @ rot.T).to(device), cos.to(device)
+
 
 class Task:
     """
@@ -58,11 +113,32 @@ class Task:
         self.cfg = cfg
         self.device = map_bank.device
         self.ray_dirs = geo.fibonacci_dirs(cfg.num_rays, device=self.device)
-        self.obs_dim = 16 + cfg.num_rays * (2 if cfg.range_rate_obs else 1)
+        if cfg.obs_mode == "depth":
+            self.cam_dirs, self.cam_cos = camera_dirs(cfg, self.device)
         (x_lo, x_hi), (y_lo, y_hi) = map_bank.xy_bounds
         m = cfg.xy_margin
         self.xy_lo = torch.tensor([x_lo - m, y_lo - m], device=self.device)
         self.xy_hi = torch.tensor([x_hi + m, y_hi + m], device=self.device)
+        self.obs_layout = self._layout()
+        self.obs_dim = max(s.stop for s in self.obs_layout.values())
+
+    def _layout(self):
+        c = self.cfg
+        layout = {"proprio": slice(0, PROPRIO_DIM)}
+        if c.obs_mode == "state+map":
+            layout["arena"] = slice(PROPRIO_DIM, PROPRIO_DIM + ARENA_FEATURES)
+            layout["map"] = slice(layout["arena"].stop, layout["arena"].stop + c.map_obstacles * MAP_FEATURES)
+            return layout
+        n = c.num_rays if c.obs_mode == "rays" else c.depth_res[0] * c.depth_res[1]
+        layout[c.obs_mode] = slice(PROPRIO_DIM, PROPRIO_DIM + n)
+        if c.range_rate_obs:
+            layout["closing"] = slice(PROPRIO_DIM + n, PROPRIO_DIM + 2 * n)
+        return layout
+
+    @property
+    def depth_shape(self):
+        """(H, W) of the depth image (obs[:, obs_layout["depth"]].view(-1, H, W))."""
+        return self.cfg.depth_res[1], self.cfg.depth_res[0]
 
     def _near(self, pos, map_id, t=None):
         return geo.nearest_obstacles(pos, self.maps.obstacles_at(map_id, t), self.cfg.near_obstacles)
@@ -72,15 +148,62 @@ class Task:
         d = geo.sdf(pos[:, None, :], self._near(pos, map_id, t), self.maps.z_range)[:, 0]
         return d - self.cfg.drone_radius
 
-    def rays(self, pos, map_id, t=None):
+    def rays(self, pos, map_id, t=None, dirs=None, max_dist=None):
+        """Ray ranges [B, K]: the world-frame sphere by default, or dirs [K, 3] / [B, K, 3]."""
         c = self.cfg
-        return geo.raycast(pos, self.ray_dirs, self._near(pos, map_id, t), c.ray_max, self.maps.z_range)
+        dirs = self.ray_dirs if dirs is None else dirs
+        max_dist = c.ray_max if max_dist is None else max_dist
+        near = self._near(pos, map_id, t)
+        k = dirs.shape[-2]
+        if k <= RAY_CHUNK:
+            return geo.raycast(pos, dirs, near, max_dist, self.maps.z_range)
+        return torch.cat([geo.raycast(pos, dirs[..., i:i + RAY_CHUNK, :], near, max_dist, self.maps.z_range)
+                          for i in range(0, k, RAY_CHUNK)], dim=-1)
+
+    def depth(self, state, map_id, t=None):
+        """Depth image [B, H * W]: distance along the optical axis, capped at depth_max."""
+        c = self.cfg
+        dirs = torch.einsum("bij,kj->bki", state_rot(state), self.cam_dirs)  # body -> world
+        reach = c.depth_max / float(self.cam_cos.min())  # the slant range that reaches depth_max at the edge
+        return (self.rays(state[:, 0:3], map_id, t, dirs, reach) * self.cam_cos).clamp(max=c.depth_max)
+
+    def map_features(self, state, map_id, t=None):
+        """[B, ARENA_FEATURES + map_obstacles * MAP_FEATURES], see the module docstring."""
+        c = self.cfg
+        pos = state[:, 0:3]
+        (x_lo, x_hi), (y_lo, y_hi) = self.maps.xy_bounds
+        z_lo, z_hi = self.maps.z_range
+        x, y, z = pos.unbind(-1)
+        arena = torch.stack([z - z_lo, z_hi - z, x - x_lo, x_hi - x, y - y_lo, y_hi - y], -1) / c.map_scale
+
+        obs = self.maps.obstacles_at(map_id, t)
+        idx = geo.nearest_indices(pos, obs, c.map_obstacles)
+        near = geo.gather_obstacles(obs, idx)
+        rot = near[..., geo.I_ROT].reshape(*near.shape[:-1], 3, 3)
+        vel = torch.zeros_like(near[..., geo.I_CENTER])
+        if self.maps.dynamic and t is not None:
+            t = torch.as_tensor(t, device=self.device).float().expand(pos.shape[0])
+            prev = geo.gather_obstacles(self.maps.obstacles_at(map_id, t - 1), idx)
+            vel = (near[..., geo.I_CENTER] - prev[..., geo.I_CENTER]) / (self.maps.dt * c.range_rate_scale)
+        active = near[..., geo.I_ACTIVE:geo.I_ACTIVE + 1]
+        feats = torch.cat([
+            (near[..., geo.I_CENTER] - pos[:, None, :]) / c.map_scale,
+            near[..., geo.I_HALF],
+            rot[..., :, 0], rot[..., :, 1],
+            F.one_hot(near[..., geo.I_TYPE].long(), len(geo.SHAPE_NAMES)).float(),
+            active,
+            vel,
+        ], dim=-1) * active  # inactive (padding) obstacles are all zeros
+        pad = c.map_obstacles - feats.shape[1]
+        if pad > 0:
+            feats = torch.cat([feats, feats.new_zeros(feats.shape[0], pad, MAP_FEATURES)], dim=1)
+        return torch.cat([arena, feats.flatten(1)], dim=-1)
 
     def obs(self, state, goal, map_id, t=None, sensed_state=None, ray_noise=None):
         """
-        Observations [B, obs_dim]. Rays are cast from the true `state`. With sensor noise,
-        `sensed_state` (the state as sensed) gives the goal, velocity, attitude and rate
-        features, and `ray_noise` maps true ray ranges to sensed ones.
+        Observations [B, obs_dim]. Sensors look from the true `state`. With sensor noise,
+        `sensed_state` (the state as sensed) gives the proprioceptive features, and
+        `ray_noise` maps true ranges (rays or depth pixels) to sensed ones.
         """
         c = self.cfg
         pos = state[:, 0:3]
@@ -89,18 +212,22 @@ class Task:
         rel = goal - s[:, 0:3]
         dist = torch.linalg.vector_norm(rel, dim=-1, keepdim=True)
         goal_feat = torch.cat([rel / dist.clamp(min=1e-6), (dist / c.goal_dist_scale).clamp(max=2.0)], dim=-1)
-        vel = s[:, 3:6] / c.vel_scale
-        rot6d = s[:, 6:12]
-        rate = s[:, 12:15] / c.rate_scale
+        proprio = torch.cat([goal_feat, s[:, 3:6] / c.vel_scale, s[:, 6:12], s[:, 12:15] / c.rate_scale], dim=-1)
+
+        if c.obs_mode == "state+map":
+            return torch.cat([proprio, self.map_features(state, map_id, t)], dim=-1)
+        if c.obs_mode == "rays":
+            sense, max_range = (lambda st, m, tt: self.rays(st[:, 0:3], m, tt)), c.ray_max
+        else:
+            sense, max_range = self.depth, c.depth_max
         if not c.range_rate_obs:
-            rays = 1.0 - noisy(self.rays(pos, map_id, t)) / c.ray_max  # 0 = free, 1 = touching
-            return torch.cat([goal_feat, vel, rot6d, rate, rays], dim=-1)
-        # Rays from the same position at t and t - 1: the difference is due to obstacle motion only.
+            return torch.cat([proprio, 1.0 - noisy(sense(state, map_id, t)) / max_range], dim=-1)  # 0 free, 1 touching
+        # The same pose at t and t - 1: the difference is due to obstacle motion only.
         t = torch.as_tensor(t, device=self.device).float().expand(pos.shape[0])
-        d_now, d_prev = self.rays(torch.cat([pos, pos]), torch.cat([map_id, map_id]), torch.cat([t, t - 1])).chunk(2)
+        d_now, d_prev = sense(torch.cat([state, state]), torch.cat([map_id, map_id]), torch.cat([t, t - 1])).chunk(2)
         d_now, d_prev = noisy(d_now), noisy(d_prev)
         closing = ((d_prev - d_now) / (self.maps.dt * c.range_rate_scale)).clamp(-2.0, 2.0)
-        return torch.cat([goal_feat, vel, rot6d, rate, 1.0 - d_now / c.ray_max, closing], dim=-1)
+        return torch.cat([proprio, 1.0 - d_now / max_range, closing], dim=-1)
 
     def outcome(self, state, action, next_state, goal, map_id, t=None, freeze_time=False):
         """

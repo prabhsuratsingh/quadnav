@@ -20,7 +20,7 @@ from quadnav.eval import run_episodes, save_episode, summarize
 from quadnav.suites import STAGES
 
 from baselines.common.model_diagnostics import kstep_error, prediction_fans
-from baselines.common.protocol_eval import TRACKS, budget_for
+from baselines.common.protocol_eval import budget_for, track_for
 from baselines.dynamics.ensemble import EnsembleDynamics
 from baselines.sac.sac import SAC
 from baselines.train_mbpo import load_maps
@@ -32,14 +32,16 @@ def protocol(args, ckpt, device):
 
     train_args = ckpt["args"]
     suite = quadnav.spec(args.suite)
-    obs_dim = quadnav.make(suite.id, num_envs=1, device=device, split=suite.test_splits[0]).obs_dim
+    obs_mode = train_args.get("obs_mode")
+    obs_dim = quadnav.make(suite.id, num_envs=1, device=device, split=suite.test_splits[0], obs_mode=obs_mode).obs_dim
     sac = SAC(obs_dim, 4, -np.ones(4), np.ones(4), device=device, hidden_dim=train_args["sac_hidden"],
               critic_layer_norm=not train_args.get("no_critic_ln", False))
     sac.load_state_dict(ckpt["sac"])
     algo = "sac" if ckpt["dynamics"] is None else "mbpo"
     result = evaluate_suite(lambda o, e: sac.act(o, deterministic=True), suite, device, episodes=args.protocol_episodes,
-                            track=TRACKS[algo], budget=budget_for(ckpt["steps"]), env_steps=ckpt["steps"],
-                            seed=train_args["seed"], algorithm=algo, dynamics=train_args.get("dynamics"))
+                            track=track_for(algo, obs_mode), budget=budget_for(ckpt["steps"]), env_steps=ckpt["steps"],
+                            seed=train_args["seed"], algorithm=algo, dynamics=train_args.get("dynamics"),
+                            obs_mode=obs_mode)
     path = save_result(result, os.path.join(args.run, f"protocol_{suite.id}.json"))
     print(f"{suite.id} score={result['score']:.3f} gap={result['generalization_gap']} -> {path}")
 
@@ -61,6 +63,7 @@ def main(args):
         bank = load_maps(cfg, args.episodes, 20_000 + i, device)
         env = VecQuadEnv(bank, args.episodes, max_steps=train_args["max_episode_steps"],
                          start_pos_noise=0.0, start_yaw_noise=0.0, seed=2,
+                         task_cfg=quadnav.TaskConfig(obs_mode=train_args.get("obs_mode") or "rays"),
                          **quadnav.get_dynamics(train_args.get("dynamics")).env_kwargs())
         if sac is None:
             sac = SAC(env.obs_dim, 4, -np.ones(4), np.ones(4), device=device, hidden_dim=train_args["sac_hidden"],

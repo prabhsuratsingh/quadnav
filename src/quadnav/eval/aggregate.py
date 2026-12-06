@@ -73,18 +73,18 @@ def group_results(results):
     groups = defaultdict(list)
     for r in results:
         key = (r.get("algorithm") or "?", r["suite"], r["suite_version"], r["track"], r.get("budget"),
-               r.get("dynamics", "default"))
+               r.get("dynamics", "default"), r.get("obs_mode", "rays"))
         groups[key].append(r)
     return groups
 
 
 def aggregate(results, metric=None, seed=0):
     """
-    -> list of rows, one per (algorithm, suite, version, track, budget, dynamics), each with the IQM and
+    -> list of rows, one per (algorithm, suite, version, track, budget, dynamics, obs mode), each with the IQM and
     mean of the score over runs and splits, their confidence intervals, and per-split means.
     """
     rows = []
-    for (algo, suite, version, track, budget, dyn), group in sorted(group_results(results).items(), key=str):
+    for (algo, suite, version, track, budget, dyn, obs_mode), group in sorted(group_results(results).items(), key=str):
         m, splits = score_matrix(group, metric)
         n = len(group)
         if n < PROTOCOL.min_seeds:
@@ -94,7 +94,7 @@ def aggregate(results, metric=None, seed=0):
         ood = [i for i, s in enumerate(splits) if s != "in_dist"]
         rows.append({
             "algorithm": algo, "suite": suite, "suite_version": version, "track": track, "budget": budget,
-            "dynamics": dyn, "seeds": n, "partial": partial,
+            "dynamics": dyn, "obs_mode": obs_mode, "seeds": n, "partial": partial,
             "valid": n >= PROTOCOL.min_seeds and not partial and own_dynamics,
             "iqm": iqm(m), "iqm_ci": stratified_bootstrap_ci(m, iqm, seed=seed),
             "mean": mean(m), "mean_ci": stratified_bootstrap_ci(m, mean, seed=seed),
@@ -105,14 +105,14 @@ def aggregate(results, metric=None, seed=0):
 
 
 def markdown_table(rows):
-    lines = ["| Algorithm | Suite | Track | Budget | Seeds | IQM success [95% CI] | Mean success [95% CI] | OOD IQM |",
-             "|---|---|---|---|---|---|---|---|"]
+    lines = ["| Algorithm | Suite | Obs | Track | Budget | Seeds | IQM success [95% CI] | Mean success [95% CI] | OOD IQM |",
+             "|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         flag = "" if r["valid"] else " \\*"
         ood = "-" if r["ood_iqm"] is None else f"{r['ood_iqm']:.3f}"
         dyn = "" if r.get("dynamics", "default") == "default" else f" ({r['dynamics']})"
         lines.append(
-            f"| {r['algorithm']}{flag} | {r['suite']}-{r['suite_version']}{dyn} | {r['track']} | {r['budget'] or '-'} | {r['seeds']} "
+            f"| {r['algorithm']}{flag} | {r['suite']}-{r['suite_version']}{dyn} | {r.get('obs_mode', 'rays')} | {r['track']} | {r['budget'] or '-'} | {r['seeds']} "
             f"| {r['iqm']:.3f} [{r['iqm_ci'][0]:.3f}, {r['iqm_ci'][1]:.3f}] "
             f"| {r['mean']:.3f} [{r['mean_ci'][0]:.3f}, {r['mean_ci'][1]:.3f}] | {ood} |"
         )

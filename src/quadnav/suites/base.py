@@ -13,6 +13,7 @@ Train maps are not shipped: they are generated from the run's seed (see quadnav.
 import dataclasses
 import hashlib
 import json
+import math
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -56,6 +57,10 @@ class Suite:
     description: str = ""
     frozen: bool = False  # frozen suites load only shipped, verified test maps
     dynamics: Dynamics = field(default_factory=Dynamics)  # the drone and its disturbances (not part of the maps)
+    # Training episodes start at a uniform yaw in [-train_start_yaw, train_start_yaw] rad around the
+    # goal direction; test episodes always start facing it (yaw 0). +-30 deg keeps some heading variety
+    # without asking a body-fixed camera to search for the goal, a skill the tests never use.
+    train_start_yaw: float = math.radians(30.0)
 
     def __post_init__(self):
         if "train" in self.splits:

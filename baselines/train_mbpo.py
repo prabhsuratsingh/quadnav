@@ -55,18 +55,21 @@ def build_envs(args, device):
     if "suite" in spec:
         suite = spec["suite"]
         train_maps = load_maps(suite.train_forest, args.train_maps, args.seed, device, suite.train_motion)
-        env = VecQuadEnv(train_maps, args.num_envs, task_cfg=suite.task, max_steps=args.max_episode_steps,
-                         seed=args.seed, compile=args.compile, episode_schedule=True, **dyn)
+        yaw = getattr(args, "start_yaw_noise", None)
+        env = VecQuadEnv(train_maps, args.num_envs, task_cfg=spec["task"], max_steps=args.max_episode_steps,
+                         seed=args.seed, compile=args.compile, episode_schedule=True,
+                         start_yaw_noise=suite.train_start_yaw if yaw is None else yaw, **dyn)
         eval_sets = {}
         for name in suite.test_splits:
             bank = suite.load_split(name, device)
-            eval_sets[name] = VecQuadEnv(bank, min(args.eval_episodes, len(bank)), task_cfg=suite.task,
+            eval_sets[name] = VecQuadEnv(bank, min(args.eval_episodes, len(bank)), task_cfg=spec["task"],
                                          max_steps=args.max_episode_steps, start_pos_noise=0.0, start_yaw_noise=0.0,
                                          seed=1, **dyn)
         return env, eval_sets
     train_maps = load_maps(spec["train"], args.train_maps, args.seed, device, spec["motion"])
     env = VecQuadEnv(train_maps, args.num_envs, task_cfg=spec["task"], max_steps=args.max_episode_steps,
-                     seed=args.seed, compile=args.compile, episode_schedule=True, **dyn)
+                     seed=args.seed, compile=args.compile, episode_schedule=True,
+                     start_yaw_noise=3.1416 if getattr(args, "start_yaw_noise", None) is None else args.start_yaw_noise, **dyn)
     eval_sets = {
         name: VecQuadEnv(load_maps(forest, args.eval_episodes, 10_000 + i, device, motion), args.eval_episodes,
                          task_cfg=spec["task"], max_steps=args.max_episode_steps, start_pos_noise=0.0,
@@ -203,6 +206,10 @@ def parse_args(argv=None):
     p.add_argument("--total-steps", type=int, default=200_000)
     p.add_argument("--warmup-steps", type=int, default=5_000)
     p.add_argument("--max-episode-steps", type=int, default=300)
+    p.add_argument("--start-yaw-noise", type=float, default=None,
+                   help="training starts face a uniform yaw in [-x, x] rad around the goal direction "
+                        "(default: the suite's train_start_yaw, +-30 deg in v1; pi for research stages). "
+                        "Evaluation always starts at yaw 0")
     p.add_argument("--train-maps", type=int, default=500)
     p.add_argument("--eval-episodes", type=int, default=32)
     p.add_argument("--eval-every", type=int, default=10_000)

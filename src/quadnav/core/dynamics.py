@@ -94,13 +94,16 @@ def _crazyflie():
     mass, g, twr, arm = 0.027, 9.81, 2.25, 0.0397
     kf, km = 3.16e-10, 7.94e-12  # thrust and torque per rpm^2 (gym-pybullet-drones cf2x.urdf)
     f_max = twr * mass * g / 4
-    # Rotor drag (drag_coeff * sum of rotor speeds in rad/s), linearized at hover.
+    # Rotor drag (drag_coeff * sum of rotor speeds in rad/s), linearized at hover: kept for z.
     hover_rads = 4 * (mass * g / 4 / kf) ** 0.5 * 2 * 3.141592653589793 / 60
+    # Horizontal drag identified from NanoBench flights (scripts/validate_flight_data.py):
+    # 0.0167 N s/m at the flown 40.85 g, scaled to the stock drone's hover rotor speed.
+    drag_xy = 0.0136
     return QuadParams(
         mass=mass, inertia=(1.4e-5, 1.4e-5, 2.17e-5), gravity=g, thrust_to_weight=twr,
         max_rate=(10.0, 10.0, 5.0), rate_kp=(20.0, 20.0, 10.0),
         max_torque=(2 ** 0.5 * arm * f_max, 2 ** 0.5 * arm * f_max, 2 * km / kf * f_max),
-        drag=(9.1785e-7 * hover_rads, 9.1785e-7 * hover_rads, 10.311e-7 * hover_rads),
+        drag=(drag_xy, drag_xy, 10.311e-7 * hover_rads),
         arm_length=arm, torque_coeff=km / kf, motor_tau=0.03,
     )
 

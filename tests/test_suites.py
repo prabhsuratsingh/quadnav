@@ -97,3 +97,18 @@ def test_suites_must_agree_on_motion():
     with pytest.raises(ValueError, match="moving vs static"):
         Suite("Bad", "custom", train_forest=quadnav.ForestConfig(),
               splits={IN_DIST: Split(quadnav.ForestConfig(), quadnav.MotionConfig(mode="spin"), seed=1)})
+
+def test_train_starts_near_the_goal_heading_and_tests_face_it():
+    """v1 trains from a yaw within +-30 deg of the goal direction; tests start facing it."""
+    import math
+    from quadnav import state_rot
+
+    assert all(get_suite(n).train_start_yaw == pytest.approx(math.radians(30.0)) for n in list_suites())
+    yaw = lambda env: torch.atan2(state_rot(env.state)[:, 1, 0], state_rot(env.state)[:, 0, 0])
+    train = quadnav.make("QuadNav-Forest-v1", num_envs=256, num_maps=4)
+    train.reset()
+    y = yaw(train)
+    assert y.abs().max() <= math.radians(30.0) + 1e-5 and y.abs().max() > math.radians(20.0)
+    test = quadnav.make("QuadNav-Forest-v1", num_envs=4, split="in_dist")
+    test.reset()
+    assert torch.allclose(yaw(test), torch.zeros(4), atol=1e-6)

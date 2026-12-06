@@ -7,8 +7,8 @@ Measure the dynamics presets and check them against the numbers they were built 
 Everything is measured by simulation: hover drift, the motor step response (63 % rise
 time), the body-rate step response (10-90 % rise time, overshoot), the maximum vertical
 acceleration and the horizontal speed limit set by drag at 30 degrees of tilt.
-These are consistency checks of the model against its sources. Comparing step responses
-with measured flight data is still open (docs/DYNAMICS.md).
+These are consistency checks of the model against its sources. The comparison with
+measured Crazyflie flight data is scripts/validate_flight_data.py.
 """
 
 import argparse

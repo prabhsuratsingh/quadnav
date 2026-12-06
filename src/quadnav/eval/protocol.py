@@ -8,7 +8,8 @@ The QuadNav evaluation protocol (v1). docs/PROTOCOL.md is the human-readable ver
 
 A policy is a callable policy(obs, env) -> actions [N, 4] in [-1, 1]. On the standard
 track it may only use `obs`. On the privileged track it may also use the env's true state,
-its maps and its task functions (env.state, env.maps, env.task), as the hybrid MBPO does.
+its maps and its task functions (env.state, env.maps, env.task), as the hybrid MBPO does,
+and the privileged "state+map" observation.
 
 Each test split runs one episode on each of its shipped maps (100), from the map's start
 exactly (no position or yaw noise), for at most 300 steps. The per-split summary holds the
@@ -26,6 +27,7 @@ import torch
 from quadnav.eval.rollout import run_episodes, summarize
 
 TRACKS = ("standard", "privileged")
+PRIVILEGED_OBS = ("state+map",)
 
 
 @dataclass(frozen=True)
@@ -60,7 +62,8 @@ def _jsonable(x):
 
 @torch.no_grad()
 def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, track="standard", budget=None,
-                   env_steps=None, seed=None, algorithm=None, version=None, reset=None, dynamics=None):
+                   env_steps=None, seed=None, algorithm=None, version=None, reset=None, dynamics=None,
+                   obs_mode=None):
     """
     Run the protocol for one trained agent on one suite. Returns a JSON-serializable result.
 
@@ -75,6 +78,8 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
                recurrent policy's state for that split's batch of envs).
     dynamics:  evaluate under other dynamics than the suite's (a preset name, Dynamics or
                QuadParams). The result records it and is not a result on the suite itself.
+    obs_mode:  the observation the policy takes: "rays" (the suite's default), "depth", or
+               "state+map" (privileged track only). Recorded in the result.
     """
     from quadnav.core.dynamics import dynamics_name, get_dynamics
     from quadnav.registry import make  # avoid an import cycle (registry -> suites -> protocol)
@@ -89,13 +94,16 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
             raise ValueError(f"budget must be one of {list(PROTOCOL.budgets)}, got {budget!r}")
         if env_steps is not None and env_steps > PROTOCOL.budgets[budget]:
             raise ValueError(f"{env_steps} env steps exceed the {budget} budget of {PROTOCOL.budgets[budget]}")
+    obs_mode = obs_mode or suite.task.obs_mode
+    if obs_mode in PRIVILEGED_OBS and track != "privileged":
+        raise ValueError(f"the {obs_mode!r} observation is privileged; use track='privileged'")
     splits = list(splits or suite.test_splits)
     n = episodes or PROTOCOL.episodes_per_split
     dyn = suite.dynamics if dynamics is None else get_dynamics(dynamics)
 
     per_split = {}
     for name in splits:
-        env = make(suite.id, num_envs=n, device=device, split=name, dynamics=dyn)
+        env = make(suite.id, num_envs=n, device=device, split=name, dynamics=dyn, obs_mode=obs_mode)
         if reset is not None:
             reset(env)
         eps = run_episodes(env, policy, torch.arange(n))
@@ -120,6 +128,7 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
         "episodes_per_split": n,
         "dynamics": dynamics_name(dyn),
         "suite_dynamics": dyn == suite.dynamics,
+        "obs_mode": obs_mode,
         "partial": n != PROTOCOL.episodes_per_split or set(splits) != set(suite.test_splits),
         "score": sum(successes.values()) / len(successes),
         "in_dist_success": in_dist,
