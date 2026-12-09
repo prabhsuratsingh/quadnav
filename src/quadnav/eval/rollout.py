@@ -3,8 +3,31 @@ Run one episode per environment (each pinned to a map) and record full
 trajectories. Used for evaluation, demos and replay logs.
 """
 
+import math
+
 import numpy as np
 import torch
+
+from quadnav.core import geometry as geo
+
+
+def _metric_map(env, mid, s):
+    """The map an env with body scale s actually flew, in metres: the canonical map with lengths
+    times s and its motion slowed by sqrt(s) (see quadnav.core.task). s = 1 returns it unchanged."""
+    obs = env.maps.obstacles[mid].cpu().numpy().copy()
+    motion = env.maps.motion_of(mid)
+    out = {"obstacles": obs, "start": env.maps.starts[mid].cpu().numpy() * s, "goal": env.maps.goals[mid].cpu().numpy() * s,
+           "z_range": np.array(env.maps.z_range) * s, "xy_bounds": np.array(env.maps.xy_bounds) * s, **motion}
+    if s != 1.0:
+        obs[:, geo.I_CENTER] *= s
+        obs[:, geo.I_HALF] *= s
+        obs[:, geo.I_BRAD] *= s
+        if motion:
+            out["motion_amp"] = motion["motion_amp"] * s
+            out["motion_freq"] = motion["motion_freq"] / math.sqrt(s)
+            out["motion_omega"] = motion["motion_omega"] / math.sqrt(s)
+            out["motion_phase"] = motion["motion_phase"]
+    return out
 
 
 @torch.no_grad()
@@ -18,13 +41,16 @@ def run_episodes(env, policy, map_ids):
     assert map_ids.numel() == env.n, "one env per map"
     obs = env.reset(map_ids=map_ids)
     n = env.n
+    scale = getattr(env, "body_scale", None)
+    scale = None if scale is None else scale.clone().cpu().numpy()  # the drones of these episodes
+    limit = int(env.step_limit.max()) if hasattr(env, "step_limit") else env.max_steps
 
     states = [env.state.clone()]
     actions, rewards, clearances = [], [], []
     finished_at = torch.full((n,), -1, dtype=torch.long, device=env.device)
     outcome = {k: torch.zeros(n, dtype=torch.bool, device=env.device) for k in ("success", "collision", "oob", "timeout")}
 
-    for t in range(env.max_steps):
+    for t in range(limit):
         out = env.step(policy(obs, env))
         obs = out["obs"]
         states.append(out["next_state"])
@@ -52,20 +78,17 @@ def run_episodes(env, policy, map_ids):
         length = int(finished_at[i]) + 1 if finished_at[i] >= 0 else actions.shape[1]
         mid = int(map_ids[i])
         flags = {k: bool(v[i]) for k, v in outcome.items()}
+        s = 1.0 if scale is None else float(scale[i])
         episodes.append(
             {
                 "map_id": mid,
-                "obstacles": env.maps.obstacles[mid].cpu().numpy(),
-                "start": env.maps.starts[mid].cpu().numpy(),
-                "goal": env.maps.goals[mid].cpu().numpy(),
-                "z_range": np.array(env.maps.z_range),
-                "xy_bounds": np.array(env.maps.xy_bounds),
+                **_metric_map(env, mid, s),  # body scaling: the scaled map this drone flew, in metres
+                "body_scale": s,
                 "dt": env.dt,
                 "states": states[i, : length + 1],
                 "actions": actions[i, :length],
                 "rewards": rewards[i, :length],
                 "clearance": clearances[i, :length],
-                **env.maps.motion_of(mid),  # moving obstacles: motion_* arrays (episodes start at step 0)
                 **flags,
             }
         )

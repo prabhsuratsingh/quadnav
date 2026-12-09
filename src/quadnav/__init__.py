@@ -14,9 +14,10 @@ quadnav.core is the implementation and may change without notice.
 
 from importlib.metadata import PackageNotFoundError, version
 
-from quadnav.core import geometry
+from quadnav.core import embodiment, geometry
 from quadnav.core.dynamics import PRESETS as DYNAMICS_PRESETS
 from quadnav.core.dynamics import Dynamics, Randomization, SensorNoise, Wind, get_dynamics
+from quadnav.core.embodiment import Bodies, EmbodimentConfig
 from quadnav.core.forest import ForestConfig, ForestGenerator, MapBank, load_maps
 from quadnav.core.motion import MotionConfig
 from quadnav.core.quad_env import VecQuadEnv
@@ -32,7 +33,7 @@ from quadnav.core.quadrotor import (
     state_rot,
     state_to_sim,
 )
-from quadnav.core.task import Task, TaskConfig
+from quadnav.core.task import Task, TaskConfig, to_canonical
 from quadnav.registry import list_envs, make, register, spec
 from quadnav.suites import Split, Suite, get_suite, list_suites
 
@@ -49,7 +50,9 @@ __all__ = [
     # maps and obstacles
     "ForestConfig", "ForestGenerator", "MapBank", "MotionConfig", "load_maps", "geometry",
     # task functions (observation, reward, termination)
-    "Task", "TaskConfig",
+    "Task", "TaskConfig", "to_canonical",
+    # cross-embodiment: drone distributions, per-env bodies, the action interface (quadnav.embodiment)
+    "EmbodimentConfig", "Bodies", "embodiment",
     # dynamics and state conventions
     "Quadrotor", "QuadParams", "STATE_DIM", "ACTION_DIM",
     "Dynamics", "Randomization", "SensorNoise", "Wind", "get_dynamics", "DYNAMICS_PRESETS",
