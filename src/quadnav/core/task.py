@@ -19,6 +19,11 @@ velocity, rot6d attitude, body rates); `Task.obs_layout` names the slices.
 With range_rate_obs (moving obstacles), "rays" and "depth" append the per-ray (or
 per-pixel) closing speed caused by obstacle motion; "state+map" has the obstacle
 velocities instead.
+
+Cross-embodiment (TaskConfig.context_dim > 0): every observation ends with a
+context_dim block describing the drone (quadnav.core.embodiment.Bodies), passed to
+obs() as `context`. Each env may fly a different drone, so clearance(), obs() and
+outcome() take an optional per-env collision `radius` [B]; None means drone_radius.
 """
 
 import math
@@ -77,6 +82,9 @@ class TaskConfig:
     map_obstacles: int = 16  # nearest obstacles in a "state+map" observation
     map_scale: float = 5.0  # metres mapped to 1 in "state+map" positions
 
+    # Cross-embodiment: size of the drone-description block at the end of every observation.
+    context_dim: int = 0
+
     def __post_init__(self):
         if self.obs_mode not in OBS_MODES:
             raise ValueError(f"obs_mode must be one of {OBS_MODES}, got {self.obs_mode!r}")
@@ -128,11 +136,14 @@ class Task:
         if c.obs_mode == "state+map":
             layout["arena"] = slice(PROPRIO_DIM, PROPRIO_DIM + ARENA_FEATURES)
             layout["map"] = slice(layout["arena"].stop, layout["arena"].stop + c.map_obstacles * MAP_FEATURES)
-            return layout
-        n = c.num_rays if c.obs_mode == "rays" else c.depth_res[0] * c.depth_res[1]
-        layout[c.obs_mode] = slice(PROPRIO_DIM, PROPRIO_DIM + n)
-        if c.range_rate_obs:
-            layout["closing"] = slice(PROPRIO_DIM + n, PROPRIO_DIM + 2 * n)
+        else:
+            n = c.num_rays if c.obs_mode == "rays" else c.depth_res[0] * c.depth_res[1]
+            layout[c.obs_mode] = slice(PROPRIO_DIM, PROPRIO_DIM + n)
+            if c.range_rate_obs:
+                layout["closing"] = slice(PROPRIO_DIM + n, PROPRIO_DIM + 2 * n)
+        if c.context_dim > 0:
+            end = max(v.stop for v in layout.values())
+            layout["context"] = slice(end, end + c.context_dim)
         return layout
 
     @property
@@ -143,10 +154,10 @@ class Task:
     def _near(self, pos, map_id, t=None):
         return geo.nearest_obstacles(pos, self.maps.obstacles_at(map_id, t), self.cfg.near_obstacles)
 
-    def clearance(self, pos, map_id, t=None):
-        """Distance from the drone's surface to the nearest obstacle, floor or ceiling."""
+    def clearance(self, pos, map_id, t=None, radius=None):
+        """Distance from the drone's surface to the nearest obstacle, floor or ceiling. radius: [B] or None."""
         d = geo.sdf(pos[:, None, :], self._near(pos, map_id, t), self.maps.z_range)[:, 0]
-        return d - self.cfg.drone_radius
+        return d - (self.cfg.drone_radius if radius is None else radius)
 
     def rays(self, pos, map_id, t=None, dirs=None, max_dist=None):
         """Ray ranges [B, K]: the world-frame sphere by default, or dirs [K, 3] / [B, K, 3]."""
@@ -199,12 +210,21 @@ class Task:
             feats = torch.cat([feats, feats.new_zeros(feats.shape[0], pad, MAP_FEATURES)], dim=1)
         return torch.cat([arena, feats.flatten(1)], dim=-1)
 
-    def obs(self, state, goal, map_id, t=None, sensed_state=None, ray_noise=None):
+    def obs(self, state, goal, map_id, t=None, sensed_state=None, ray_noise=None, context=None):
         """
         Observations [B, obs_dim]. Sensors look from the true `state`. With sensor noise,
         `sensed_state` (the state as sensed) gives the proprioceptive features, and
-        `ray_noise` maps true ranges (rays or depth pixels) to sensed ones.
+        `ray_noise` maps true ranges (rays or depth pixels) to sensed ones. With
+        cfg.context_dim > 0, `context` [B, context_dim] describes each env's drone.
         """
+        c = self.cfg
+        if c.context_dim > 0:
+            if context is None or context.shape[-1] != c.context_dim:
+                raise ValueError(f"this task needs context [B, {c.context_dim}]")
+            return torch.cat([self._obs(state, goal, map_id, t, sensed_state, ray_noise), context], dim=-1)
+        return self._obs(state, goal, map_id, t, sensed_state, ray_noise)
+
+    def _obs(self, state, goal, map_id, t, sensed_state, ray_noise):
         c = self.cfg
         pos = state[:, 0:3]
         s = state if sensed_state is None else sensed_state
@@ -229,9 +249,10 @@ class Task:
         closing = ((d_prev - d_now) / (self.maps.dt * c.range_rate_scale)).clamp(-2.0, 2.0)
         return torch.cat([proprio, 1.0 - d_now / max_range, closing], dim=-1)
 
-    def outcome(self, state, action, next_state, goal, map_id, t=None, freeze_time=False):
+    def outcome(self, state, action, next_state, goal, map_id, t=None, freeze_time=False, radius=None):
         """
         state at step t -> next_state at t + 1 (freeze_time: obstacles stay posed at t).
+        radius: per-env collision radius [B], or None for cfg.drone_radius.
         Returns (reward [B], terminated [B] bool, info dict of [B] tensors).
         """
         c = self.cfg
@@ -246,7 +267,8 @@ class Task:
         if t is not None:
             t = torch.as_tensor(t, device=self.device).float().expand(pos.shape[0])
             t_both = torch.cat([t, t]) if freeze_time else torch.cat([t + 0.5, t + 1])
-        clear_both = self.clearance(torch.cat([mid, next_pos]), torch.cat([map_id, map_id]), t_both)
+        r_both = None if radius is None else torch.cat([radius, radius])
+        clear_both = self.clearance(torch.cat([mid, next_pos]), torch.cat([map_id, map_id]), t_both, r_both)
         clearance = torch.minimum(*clear_both.chunk(2))
         collision = clearance < 0.0
         xy = next_pos[:, :2]
