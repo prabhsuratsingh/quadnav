@@ -73,7 +73,8 @@ def group_results(results):
     groups = defaultdict(list)
     for r in results:
         key = (r.get("algorithm") or "?", r["suite"], r["suite_version"], r["track"], r.get("budget"),
-               r.get("dynamics", "default"), r.get("obs_mode", "rays"))
+               r.get("dynamics", "default") + ("" if r.get("suite_policy_rate", True) else f", {r['policy_rate']} rate"),
+               r.get("obs_mode", "rays"))
         groups[key].append(r)
     return groups
 
@@ -90,7 +91,7 @@ def aggregate(results, metric=None, seed=0):
         if n < PROTOCOL.min_seeds:
             warnings.warn(f"{algo}/{suite}/{track}/{budget}: {n} seeds < the protocol's minimum of {PROTOCOL.min_seeds}")
         partial = any(r.get("partial") for r in group)
-        own_dynamics = all(r.get("suite_dynamics", True) for r in group)
+        own_dynamics = all(r.get("suite_dynamics", True) and r.get("suite_policy_rate", True) for r in group)
         ood = [i for i, s in enumerate(splits) if s != "in_dist"]
         rows.append({
             "algorithm": algo, "suite": suite, "suite_version": version, "track": track, "budget": budget,

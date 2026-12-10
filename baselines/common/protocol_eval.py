@@ -34,7 +34,7 @@ def run_protocol(args, policy, algo, run_dir, device, env_steps, reset=None):
     result = evaluate_suite(policy, suite, device, episodes=getattr(args, "protocol_episodes", None),
                             track=track_for(algo, obs_mode), budget=budget_for(env_steps), env_steps=env_steps, seed=args.seed,
                             algorithm=algo, reset=reset, dynamics=getattr(args, "dynamics", None),
-                            obs_mode=obs_mode)
+                            obs_mode=obs_mode, policy_rate=getattr(args, "policy_rate", None))
     path = save_result(result, os.path.join(run_dir, "protocol.json"))
     splits = " ".join(f"{k}={v['success_rate']:.2f}" for k, v in result["splits"].items())
     print(f"protocol {suite.id} [{result['track']}, {result['budget']}, {result['dynamics']} dynamics, {result['obs_mode']}]: score={result['score']:.3f} {splits} -> {path}")

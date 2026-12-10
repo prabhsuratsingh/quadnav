@@ -44,6 +44,7 @@ def run_episodes(env, policy, map_ids):
     scale = getattr(env, "body_scale", None)
     scale = None if scale is None else scale.clone().cpu().numpy()  # the drones of these episodes
     limit = int(env.step_limit.max()) if hasattr(env, "step_limit") else env.max_steps
+    dts = env.control_dt.cpu().numpy() if hasattr(env, "control_dt") else np.full(n, env.dt)  # per-drone policy rate
 
     states = [env.state.clone()]
     actions, rewards, clearances = [], [], []
@@ -84,7 +85,7 @@ def run_episodes(env, policy, map_ids):
                 "map_id": mid,
                 **_metric_map(env, mid, s),  # body scaling: the scaled map this drone flew, in metres
                 "body_scale": s,
-                "dt": env.dt,
+                "dt": float(dts[i]),
                 "states": states[i, : length + 1],
                 "actions": actions[i, :length],
                 "rewards": rewards[i, :length],
@@ -112,7 +113,8 @@ def summarize(episodes):
         "return": float(np.mean([e["rewards"].sum() for e in episodes])),
         "min_clearance": float(np.mean([e["clearance"].min() for e in episodes])),
         "path_length": float(np.mean(path)),
-        "time_to_goal": float(np.mean(lengths[succ]) * episodes[0]["dt"]) if succ.any() else float("nan"),
+        "time_to_goal": float(np.mean((lengths * np.array([e["dt"] for e in episodes]))[succ])) if succ.any()
+        else float("nan"),
         # Flown path length over the straight start-goal distance, successful episodes only (1 = straight line).
         "path_ratio": float(np.mean(path[succ] / np.maximum(straight[succ], 1e-6))) if succ.any() else float("nan"),
         "control_effort": float(np.mean([(e["actions"][:, 1:] ** 2).sum(-1).mean() for e in episodes])),

@@ -46,8 +46,8 @@ class CanonicalPilot:
         if s is None:  # unscaled: the metric frame, the drone's true radius
             one = torch.ones(env.n, device=env.device)
             return env.state, env.goal, env.steps.float(), env.bodies.radius, one
-        return to_canonical(env.state, s), env.goal / s[:, None], env.steps * s.rsqrt(), \
-            torch.full_like(s, env.task.cfg.drone_radius), s
+        t = env.steps.float() if env.scaled_rate else env.steps * s.rsqrt()  # canonical time, in steps of dt
+        return to_canonical(env.state, s), env.goal / s[:, None], t, torch.full_like(s, env.task.cfg.drone_radius), s
 
     def clearance_grad(self, pts, near, radius):
         e = 0.05
@@ -89,14 +89,19 @@ class CanonicalPilot:
         return torch.cat([(2 * c / C_MAX - 1)[:, None], rates / max_rate], -1).clamp(-1, 1)
 
 
+MODES = {"none": TaskConfig(), "froude": TaskConfig(body_scaling="froude"),
+         "froude-rate": TaskConfig(body_scaling="froude", policy_rate="scaled")}
+
+
 @torch.no_grad()
 def fly(bank, n, scaling, speed, seed, device, dt=0.05, max_steps=300):
     quad = QuadParams(dt=dt, substeps=max(1, round(dt / 0.01)))
-    env = VecQuadEnv(bank, n, TaskConfig(body_scaling=scaling), quad, max_steps=max_steps, seed=seed,
+    env = VecQuadEnv(bank, n, MODES[scaling], quad, max_steps=max_steps, seed=seed,
                      episode_schedule=True, embodiment=EmbodimentConfig(), start_pos_noise=0.0, start_yaw_noise=0.0)
     env.reset(map_ids=torch.arange(n, device=device) % len(bank))
     radius = env.bodies.radius.clone()
     scale = radius / env.task.cfg.drone_radius
+    control_dt = env.control_dt.clone()  # of these drones (bodies are redrawn at reset)
     pilot = CanonicalPilot(env, speed=speed)
     done = torch.zeros(n, dtype=torch.bool, device=device)
     res = {k: torch.zeros(n, dtype=torch.bool, device=device) for k in ("success", "collision", "oob", "timeout")}
@@ -109,7 +114,7 @@ def fly(bank, n, scaling, speed, seed, device, dt=0.05, max_steps=300):
         res["timeout"] |= new & out["truncated"]
         length = torch.where(new, out["t"].float() + 1, length)
         done |= new
-    seconds = length * env.dt
+    seconds = length * control_dt
     return {"radius": radius.cpu(), "scale": scale.cpu(), "seconds": seconds.cpu(),
             **{k: v.cpu() for k, v in res.items()}}
 
@@ -138,7 +143,7 @@ def main():
     p.add_argument("--bins", type=int, default=5)
     p.add_argument("--speeds", type=float, nargs="+", default=[2.0, 3.0])
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--modes", nargs="+", default=["none", "froude"])
+    p.add_argument("--modes", nargs="+", default=["none", "froude", "froude-rate"], choices=list(MODES))
     p.add_argument("--dt", type=float, default=0.05, help="control period [s] (diagnostic)")
     p.add_argument("--max-steps", type=int, default=300, help="episode limit in env steps (diagnostic)")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")

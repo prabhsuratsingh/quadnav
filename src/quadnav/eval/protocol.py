@@ -65,7 +65,7 @@ def _jsonable(x):
 @torch.no_grad()
 def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, track="standard", budget=None,
                    env_steps=None, seed=None, algorithm=None, version=None, reset=None, dynamics=None,
-                   obs_mode=None, privileged_body=False):
+                   obs_mode=None, privileged_body=False, policy_rate=None):
     """
     Run the protocol for one trained agent on one suite. Returns a JSON-serializable result.
 
@@ -82,6 +82,8 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
                QuadParams). The result records it and is not a result on the suite itself.
     obs_mode:  the observation the policy takes: "rays" (the suite's default), "depth", or
                "state+map" (privileged track only). Recorded in the result.
+    policy_rate: body-scaled suites: run the policy at a "fixed" or "scaled" rate instead of the
+               suite's. Recorded; like other dynamics, such a result is not a result on the suite.
     privileged_body: cross-embodiment suites: also observe each drone's hidden parameters
                (privileged track only). Every result there reports success per drone size.
     """
@@ -110,7 +112,8 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
     per_split = {}
     for name in splits:
         extra = {"privileged_body": True} if privileged_body else {}
-        env = make(suite.id, num_envs=n, device=device, split=name, dynamics=dyn, obs_mode=obs_mode, **extra)
+        env = make(suite.id, num_envs=n, device=device, split=name, dynamics=dyn, obs_mode=obs_mode,
+                   policy_rate=policy_rate, **extra)
         if reset is not None:
             reset(env)
         eps = run_episodes(env, policy, torch.arange(n))
@@ -139,6 +142,8 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
         "suite_dynamics": dyn == suite.dynamics,
         "obs_mode": obs_mode,
         "embodiment": suite.embodiment is not None,
+        "policy_rate": policy_rate or suite.task.policy_rate,
+        "suite_policy_rate": (policy_rate or suite.task.policy_rate) == suite.task.policy_rate,
         "privileged_body": privileged_body,
         "partial": n != PROTOCOL.episodes_per_split or set(splits) != set(suite.test_splits),
         "score": sum(successes.values()) / len(successes),

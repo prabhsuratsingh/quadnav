@@ -47,7 +47,7 @@ def _device(device):
 
 
 def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed=0, cache_dir=None, dynamics=None,
-         obs_mode=None, **env_kwargs):
+         obs_mode=None, policy_rate=None, **env_kwargs):
     """
     Build the native batched torch env (VecQuadEnv) for a registered id.
 
@@ -59,6 +59,7 @@ def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed
     dynamics:   a preset name ("crazyflie", "fpv5-realistic", ... see quadnav.DYNAMICS_PRESETS), a
                 Dynamics or a QuadParams. Default: the suite's (the v1 suites: the default dynamics).
     obs_mode:   "rays" (default), "depth" or "state+map" (privileged); see quadnav.core.task.
+    policy_rate: body-scaled suites: "scaled" or "fixed" instead of the suite's (an ablation).
     env_kwargs: VecQuadEnv overrides (max_steps, start_pos_noise, episode_schedule, task_cfg, ...).
 
     Cross-embodiment suites (suite.embodiment): train envs draw a new drone per episode from
@@ -74,6 +75,8 @@ def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed
     device = _device(device)
     dyn = suite.dynamics if dynamics is None else get_dynamics(dynamics)
     task_cfg = suite.task if obs_mode is None else replace(suite.task, obs_mode=obs_mode)
+    if policy_rate is not None:
+        task_cfg = replace(task_cfg, policy_rate=policy_rate)
     kwargs = dict(task_cfg=task_cfg, max_steps=suite.max_steps, seed=seed, **dyn.env_kwargs())
     if suite.embodiment is not None:
         if dyn != suite.dynamics:

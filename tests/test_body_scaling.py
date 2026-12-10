@@ -191,3 +191,81 @@ def test_rollout_logs_the_metric_world_each_drone_flew(bank):
         obs = torch.as_tensor(ep["obstacles"])[None].expand(len(pos), -1, -1)
         d = geo.sdf(pos[:, None], obs, tuple(ep["z_range"]))[:, 0] - 0.2 * s
         assert torch.allclose(d, torch.as_tensor(ep["clearance"]), atol=2e-3)
+
+
+# ---------------------------------------------------------------- per-drone policy rate
+SCALED = TaskConfig(body_scaling="froude", policy_rate="scaled")
+
+
+def test_policy_rate_validation(bank):
+    assert TaskConfig().policy_rate == "fixed"
+    with pytest.raises(ValueError):
+        TaskConfig(policy_rate="scaled")  # needs body scaling
+    with pytest.raises(ValueError):
+        TaskConfig(body_scaling="froude", policy_rate="fast")
+    with pytest.raises(ValueError, match="latency"):
+        VecQuadEnv(bank, 2, SCALED, embodiment=EmbodimentConfig(), action_latency=0.02)
+
+
+def test_scaled_rate_control_period_and_episode_length(bank):
+    env = VecQuadEnv(bank, 32, SCALED, seed=2, episode_schedule=True, embodiment=EmbodimentConfig(), max_steps=7)
+    env.reset(map_ids=torch.arange(32))
+    s = env.body_scale
+    assert torch.allclose(env.control_dt, 0.05 * s.sqrt())
+    assert torch.equal(env.step_limit, torch.full((32,), 7))  # every step is the same canonical time
+    fixed = VecQuadEnv(bank, 4, TaskConfig(body_scaling="froude"), embodiment=EmbodimentConfig())
+    assert torch.allclose(fixed.control_dt, torch.full((4,), 0.05))
+
+
+def _falling(bank, task_cfg, arm):
+    quad = QuadParams(arm_length=arm, drag=0.0, motor_tau=0.0)  # no drag, instant motors: pure Froude similarity
+    env = VecQuadEnv(bank, 1, task_cfg, embodiment=quad, start_pos_noise=0.0, start_yaw_noise=0.0)
+    env.reset(map_ids=torch.tensor([0]))
+    for _ in range(8):
+        env.step(torch.tensor([[-1.0, 0.0, 0.0, 0.0]]))  # motors off: free fall
+    return to_canonical(env.state, env.body_scale), env
+
+
+def test_scaled_rate_makes_drones_of_every_size_fall_alike(bank):
+    """Froude similarity: with the control period scaled by sqrt(s), a 4x larger drone falls 4x as far per
+    step, so in canonical units small and large drones follow the same trajectory step for step."""
+    small, e1 = _falling(bank, SCALED, 0.05)
+    large, e2 = _falling(bank, SCALED, 0.30)
+    assert float(e2.body_scale / e1.body_scale) == pytest.approx(6.0)
+    assert torch.allclose(small[:, :6], large[:, :6], atol=1e-4)
+    small_f, _ = _falling(bank, TaskConfig(body_scaling="froude"), 0.05)  # fixed rate: not similar
+    large_f, _ = _falling(bank, TaskConfig(body_scaling="froude"), 0.30)
+    assert not torch.allclose(small_f[:, :6], large_f[:, :6], atol=1e-2)
+
+
+def test_scaled_rate_poses_obstacles_on_the_step_clock(moving_bank):
+    """With a scaled policy rate, env step t is canonical time t * dt for every drone."""
+    g = torch.Generator().manual_seed(3)
+    n = 16
+    task = Task(moving_bank, replace_cfg(SCALED, range_rate_obs=True))
+    s_c, _ = random_canonical_states(moving_bank, n, g)
+    map_id = torch.randint(0, len(moving_bank), (n,), generator=g)
+    t = torch.randint(5, 200, (n,), generator=g)
+    scale = 0.25 + 1.9 * torch.rand(n, generator=g)
+    s_m, goal_m = to_metric(s_c, scale), moving_bank.goals[map_id] * scale[:, None]
+    canonical = Task(moving_bank, TaskConfig(range_rate_obs=True))
+    assert torch.allclose(task.obs(s_m, goal_m, map_id, t, scale=scale),
+                          canonical.obs(s_c, moving_bank.goals[map_id], map_id, t), atol=1e-3)
+
+
+def replace_cfg(cfg, **kw):
+    import dataclasses
+    return dataclasses.replace(cfg, **kw)
+
+
+def test_rollout_logs_each_drones_control_period(bank):
+    from quadnav.eval import run_episodes, summarize
+
+    env = VecQuadEnv(bank, 6, SCALED, seed=1, episode_schedule=True, embodiment=EmbodimentConfig(), max_steps=5,
+                     start_pos_noise=0.0, start_yaw_noise=0.0)
+    hover = torch.tensor([hover_action(), 0, 0, 0])
+    eps = run_episodes(env, lambda obs, e: hover.expand(e.n, 4), torch.arange(6))
+    for ep in eps:
+        assert len(ep["actions"]) == 5
+        assert ep["dt"] == pytest.approx(0.05 * math.sqrt(ep["body_scale"]), rel=1e-5)
+    assert summarize(eps)["episodes"] == 6

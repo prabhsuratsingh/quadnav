@@ -299,14 +299,22 @@ class EmbodiedQuadrotor:
     def __init__(self, dt=0.05, substeps=5):
         self.dt, self.substeps = dt, substeps
 
-    def step(self, x, action, bodies: Bodies, wind=None):
-        """One control period. x [N, 17]; action [N, 4] or [substeps, N, 4]; wind [N, 3] or None."""
+    def step(self, x, action, bodies: Bodies, wind=None, dt=None):
+        """
+        One control period. x [N, 17]; action [N, 4] or [substeps, N, 4]; wind [N, 3] or None.
+        dt: per-env control period [N] (each env integrates `substeps` steps of dt / substeps), or
+        None for self.dt in every env.
+        """
         dev = x.device
-        h = self.dt / self.substeps
+        if dt is None:
+            h = self.dt / self.substeps
+            alpha = -torch.expm1(-h / bodies.motor_tau)[:, None]
+        else:
+            h = (dt / self.substeps)[:, None]  # [N, 1]
+            alpha = -torch.expm1(-h / bodies.motor_tau[:, None])
         A, A_inv = _mix(bodies)
         g = torch.tensor([0.0, 0.0, -GRAVITY], device=dev)
         max_rate = torch.tensor(MAX_RATE, device=dev)
-        alpha = -torch.expm1(-h / bodies.motor_tau)[:, None]
         J, J_nom = bodies.inertia, bodies.inertia_nominal
         tmax = bodies.max_torque
         for j in range(self.substeps):

@@ -31,7 +31,9 @@ canonical map scaled to its drone (see quadnav.core.task): the drone starts at
 s * start and flies to s * goal, with s = radius / task_cfg.drone_radius, and the task
 functions take `scale` in place of `radius`. Episode time scales like every other time,
 by sqrt(s): env i is truncated after step_limit[i] = ceil(max_steps * sqrt(s_i)) steps,
-the same canonical duration for every drone.
+the same canonical duration for every drone. With task_cfg.policy_rate="scaled", env i
+instead steps with its own control period control_dt[i] = dt * sqrt(s_i), so every step is
+dt of canonical time and every episode is max_steps steps.
 """
 
 import math
@@ -124,6 +126,8 @@ class VecQuadEnv:
             raise ValueError("privileged_body needs an embodiment")
         if task_cfg.body_scaling != "none" and embodiment is None:
             raise ValueError("body_scaling scales the task to each env's drone: it needs an embodiment")
+        if task_cfg.policy_rate == "scaled" and action_latency > 0:
+            raise ValueError("action latency with a per-drone policy rate is not supported yet")
         self.embodiment = embodiment
         self.privileged_body = privileged_body
         self.bodies = None
@@ -238,10 +242,23 @@ class VecQuadEnv:
         return self.bodies.radius / self.task.cfg.drone_radius
 
     @property
+    def scaled_rate(self):
+        """Does each env's control period scale with its drone (task_cfg.policy_rate="scaled")?"""
+        return self.task.cfg.policy_rate == "scaled"
+
+    @property
+    def control_dt(self):
+        """Per-env control period [N] in seconds: dt, or dt * sqrt(s) with a scaled policy rate."""
+        if self.scaled_rate:
+            return self.dt * self.body_scale.sqrt()
+        return torch.full((self.n,), self.dt, device=self.device)
+
+    @property
     def step_limit(self):
-        """Per-env episode limit in env steps [N] (long): max_steps, or max_steps * sqrt(s) under body scaling."""
+        """Per-env episode limit in env steps [N] (long): max_steps, or max_steps * sqrt(s) under body
+        scaling at a fixed policy rate (with a scaled rate every env step is the same canonical time)."""
         s = self.body_scale
-        if s is None:
+        if s is None or self.scaled_rate:
             return torch.full((self.n,), self.max_steps, dtype=torch.long, device=self.device)
         return torch.ceil(self.max_steps * s.sqrt() - 1e-6).long()
 
@@ -362,9 +379,10 @@ class VecQuadEnv:
         if self.wind is None:
             return None
         air = self.wind_mean + self.gust  # held over the period
-        e = math.exp(-self.dt / self.wind.gust_tau)
+        e = torch.exp(-self.control_dt / self.wind.gust_tau)[:, None] if self.scaled_rate else \
+            math.exp(-self.dt / self.wind.gust_tau)
         n = torch.randn(self.n, 3, generator=self.noise_rng, device=self.device)
-        self.gust = self.gust * e + self.gust_std * math.sqrt(1 - e * e) * n
+        self.gust = self.gust * e + self.gust_std * (torch.sqrt(1 - e * e) if torch.is_tensor(e) else math.sqrt(1 - e * e)) * n
         return air
 
     # ------------------------------------------------------------------
@@ -391,7 +409,8 @@ class VecQuadEnv:
         if self.embodiment is None:
             self.x = self.quad.step(self.x, self._command(action), self.scale, self._advance_wind())
         else:
-            self.x = self.emb_quad.step(self.x, self._command(action), self.bodies, self._advance_wind())
+            dt = self.control_dt if self.scaled_rate else None  # this step's drones (bodies change at reset)
+            self.x = self.emb_quad.step(self.x, self._command(action), self.bodies, self._advance_wind(), dt=dt)
         next_state = sim_to_state(self.x)
         self.steps += 1
 

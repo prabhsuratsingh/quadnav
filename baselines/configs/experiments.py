@@ -61,6 +61,8 @@ def resolve_stage(args):
     spec = _resolve_stage(args)
     if getattr(args, "obs_mode", None):
         spec["task"] = replace(spec["task"], obs_mode=args.obs_mode)
+    if getattr(args, "policy_rate", None):
+        spec["task"] = replace(spec["task"], policy_rate=args.policy_rate)
     return spec
 
 

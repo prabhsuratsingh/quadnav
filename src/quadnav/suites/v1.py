@@ -115,7 +115,7 @@ SUITES = [
             "payload": Split(MIXED, seed=100_704, drones=replace(DRONES, mass_mismatch=(1.2, 1.5)),
                              description="hidden payload: 20-50 % more mass than the controller assumes"),
         },
-        embodiment=DRONES, task=TaskConfig(body_scaling="froude"),
+        embodiment=DRONES, task=TaskConfig(body_scaling="froude", policy_rate="scaled"),
         frozen=True,
         description="One policy for many drones: train on sampled drones, test on held-out, real, "
                     "out-of-range and payload-carrying ones, each in a world scaled to its size.",

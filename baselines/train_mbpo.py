@@ -202,6 +202,8 @@ def parse_args(argv=None):
     p.add_argument("--stage", default="stage2_open", choices=list(STAGES))
     add_experiment_args(p)
     p.add_argument("--model-free", action="store_true", help="plain SAC baseline")
+    p.add_argument("--policy-rate", choices=["fixed", "scaled"], default=None,
+                   help="body-scaled suites: override the suite's policy rate (an ablation; recorded in the result)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="auto")
     p.add_argument("--run-dir", default=None)

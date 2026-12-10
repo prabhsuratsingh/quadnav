@@ -36,6 +36,13 @@ sqrt(s). obs() and outcome() take the per-env `scale` [B] and the metric state, 
 the canonical frame (p / s, v / sqrt(s), body rates * sqrt(s), obstacles posed at time
 t / sqrt(s)) and run the canonical computation: observations, collisions and rewards are
 body-relative, and info["clearance"] and info["goal_dist"] are reported in metres.
+
+Policy rate (TaskConfig.policy_rate, with body scaling): "fixed" runs every drone's policy
+at the same control period dt, so a drone of scale s makes one decision per dt / sqrt(s) of
+canonical time. "scaled" runs it at dt * sqrt(s) instead (VecQuadEnv.control_dt): every
+env step is then exactly dt of canonical time for every drone, so the task functions map
+lengths, speeds and rates but not time, and every drone gets the same decisions per body
+length, the same episode length in steps and the same meaning of the discount factor.
 """
 
 import math
@@ -49,6 +56,7 @@ from quadnav.core.quadrotor import state_rot
 
 OBS_MODES = ("rays", "depth", "state+map")
 BODY_SCALINGS = ("none", "froude")
+POLICY_RATES = ("fixed", "scaled")
 PROPRIO_DIM = 16
 ARENA_FEATURES = 6  # distance to floor, ceiling, and the four walls
 MAP_FEATURES = 21  # per obstacle: rel. center 3, half extents 3, rot6d 6, shape one-hot 5, active 1, velocity 3
@@ -99,12 +107,18 @@ class TaskConfig:
     context_dim: int = 0
     # Scale each env's task to its drone ("froude"), or fly every drone in the same metric world ("none").
     body_scaling: str = "none"
+    # With body scaling: one control period for every drone ("fixed"), or dt * sqrt(s) per drone ("scaled").
+    policy_rate: str = "fixed"
 
     def __post_init__(self):
         if self.obs_mode not in OBS_MODES:
             raise ValueError(f"obs_mode must be one of {OBS_MODES}, got {self.obs_mode!r}")
         if self.body_scaling not in BODY_SCALINGS:
             raise ValueError(f"body_scaling must be one of {BODY_SCALINGS}, got {self.body_scaling!r}")
+        if self.policy_rate not in POLICY_RATES:
+            raise ValueError(f"policy_rate must be one of {POLICY_RATES}, got {self.policy_rate!r}")
+        if self.policy_rate == "scaled" and self.body_scaling == "none":
+            raise ValueError("policy_rate='scaled' scales the control period with the body: it needs body_scaling")
 
 
 def to_canonical(state, scale):
@@ -154,6 +168,11 @@ class Task:
         self.xy_hi = torch.tensor([x_hi + m, y_hi + m], device=self.device)
         self.obs_layout = self._layout()
         self.obs_dim = max(s.stop for s in self.obs_layout.values())
+
+    def _tscale(self, scale):
+        """Canonical time per env step, in units of dt [B]: 1 / sqrt(s) at a fixed policy rate,
+        None (exactly 1) when the policy rate scales with the body."""
+        return None if self.cfg.policy_rate == "scaled" else scale.rsqrt()
 
     def _layout(self):
         c = self.cfg
@@ -251,8 +270,8 @@ class Task:
         if scale is not None:
             state, goal = to_canonical(state, scale), goal / scale[:, None]
             sensed_state = None if sensed_state is None else to_canonical(sensed_state, scale)
-            tscale = scale.rsqrt()
-            if t is not None:
+            tscale = self._tscale(scale)
+            if t is not None and tscale is not None:
                 t = torch.as_tensor(t, device=self.device).float().expand(state.shape[0]) * tscale
         o = self._obs(state, goal, map_id, t, sensed_state, ray_noise, tscale)
         if c.context_dim > 0:
@@ -302,7 +321,7 @@ class Task:
             if radius is not None:
                 raise ValueError("pass either radius or scale: with body scaling the radius is drone_radius * scale")
             state, next_state = to_canonical(state, scale), to_canonical(next_state, scale)
-            goal, tscale = goal / scale[:, None], scale.rsqrt()
+            goal, tscale = goal / scale[:, None], self._tscale(scale)
         pos, next_pos = state[:, 0:3], next_state[:, 0:3]
 
         # The drone moves up to ~0.5 m per control step, so check the segment and

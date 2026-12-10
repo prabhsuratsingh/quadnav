@@ -21,7 +21,7 @@ def hover(obs, env):
 
 def test_definition():
     assert SUITE.embodiment == emb.EmbodimentConfig()
-    assert SUITE.task.body_scaling == "froude"
+    assert SUITE.task.body_scaling == "froude" and SUITE.task.policy_rate == "scaled"
     assert SUITE.test_splits == ["in_dist", "real_presets", "extrapolate_small", "extrapolate_large", "payload"]
     lo, hi = SUITE.embodiment.arm
     assert SUITE.split("extrapolate_small").drones.arm[1] <= lo and SUITE.split("extrapolate_large").drones.arm[0] >= hi
@@ -109,3 +109,18 @@ def test_plain_suites_have_no_drones():
     forest = get_suite("Forest")
     assert forest.embodiment is None and forest.load_drones(IN_DIST) is None
     assert quadnav.make(forest.id, num_envs=2, split="in_dist").bodies is None
+
+
+def test_policy_rate_override_is_recorded_and_flagged():
+    from quadnav.eval.aggregate import aggregate
+
+    env = quadnav.make(SUITE.id, num_envs=3, split="in_dist", policy_rate="fixed")
+    assert env.task.cfg.policy_rate == "fixed" and torch.allclose(env.control_dt, torch.full((3,), 0.05))
+    own = evaluate_suite(hover, SUITE, episodes=2, splits=["in_dist"], seed=0, algorithm="hover")
+    ablation = evaluate_suite(hover, SUITE, episodes=2, splits=["in_dist"], seed=0, algorithm="hover",
+                              policy_rate="fixed")
+    assert own["policy_rate"] == "scaled" and own["suite_policy_rate"]
+    assert ablation["policy_rate"] == "fixed" and not ablation["suite_policy_rate"]
+    with pytest.warns(UserWarning):
+        rows = aggregate([own, ablation])
+    assert len(rows) == 2 and {r["dynamics"] for r in rows} == {"default", "default, fixed rate"}
