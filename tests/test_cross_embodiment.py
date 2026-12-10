@@ -7,7 +7,7 @@ import torch
 
 import quadnav
 from quadnav import embodiment as emb
-from quadnav.core.dynamics import CRAZYFLIE, FPV5
+from quadnav.core.dynamics import CRAZYFLIE, FPV5, HUMMINGBIRD
 from quadnav.eval import evaluate_suite
 from quadnav.suites import IN_DIST, Split, Suite, base, get_suite, manifest
 
@@ -41,10 +41,17 @@ def test_shipped_drones_are_verified_and_match_the_sampler(split):
         assert torch.allclose(getattr(fresh, f.name), getattr(shipped, f.name), rtol=1e-6), f.name
 
 
-def test_real_presets_alternate():
+def test_real_presets_take_turns():
     b = SUITE.load_drones("real_presets")
-    assert torch.allclose(b.mass[0::2], torch.tensor(CRAZYFLIE.mass)) and torch.allclose(b.mass[1::2], torch.tensor(FPV5.mass))
-    assert torch.allclose(b.arm[0::2], torch.tensor(CRAZYFLIE.arm_length))
+    for i, p in enumerate((CRAZYFLIE, FPV5, HUMMINGBIRD)):
+        assert torch.allclose(b.mass[i::3], torch.tensor(p.mass)) and torch.allclose(b.arm[i::3], torch.tensor(p.arm_length))
+
+
+def test_hummingbird_matches_rotors():
+    # rotors_description/urdf/hummingbird.xacro: kf 8.54858e-06, w_max 838 rad/s, mass 0.68 kg
+    assert 4 * HUMMINGBIRD.max_thrust / 4 == pytest.approx(4 * 8.54858e-06 * 838 ** 2, rel=1e-6)
+    assert HUMMINGBIRD.thrust_to_weight == pytest.approx(3.600, abs=1e-3)
+    assert HUMMINGBIRD.drag[0] == pytest.approx(4 * 8.06428e-05 * (0.68 * 9.81 / 4 / 8.54858e-06) ** 0.5)
 
 
 def test_test_drones_are_out_of_range_where_they_should_be():
@@ -86,6 +93,8 @@ def test_protocol_reports_success_by_size():
         bins = r["splits"][split]["by_size"]
         assert sum(b["n"] for b in bins.values()) == 8
     assert r["splits"]["extrapolate_large"]["by_size"]["r>=0.28"]["n"] == 8
+    rp = evaluate_suite(hover, SUITE, episodes=6, splits=["real_presets"])["splits"]["real_presets"]["by_preset"]
+    assert {k: v["n"] for k, v in rp.items()} == {"crazyflie": 2, "fpv5": 2, "hummingbird": 2}
     with pytest.raises(ValueError, match="privileged_body"):
         evaluate_suite(hover, SUITE, episodes=2, splits=["in_dist"], privileged_body=True)
     seen = {}

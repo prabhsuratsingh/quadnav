@@ -106,8 +106,8 @@ SUITES = [
         "CrossEmbodiment", VERSION, train_forest=MIXED,
         splits={
             IN_DIST: Split(MIXED, seed=100_700, drones=DRONES, description="held-out drones from the train distribution"),
-            "real_presets": Split(MIXED, seed=100_701, drones=("crazyflie", "fpv5"),
-                                  description="Crazyflie 2.x and a 5-inch FPV quad, alternating"),
+            "real_presets": Split(MIXED, seed=100_701, drones=("crazyflie", "fpv5", "hummingbird"),
+                                  description="Crazyflie 2.x, a 5-inch FPV quad and an AscTec Hummingbird, in turn"),
             "extrapolate_small": Split(MIXED, seed=100_702, drones=replace(DRONES, arm=(0.025, 0.035)),
                                        description="smaller than any training drone (arm 2.5-3.5 cm)"),
             "extrapolate_large": Split(MIXED, seed=100_703, drones=replace(DRONES, arm=(0.25, 0.35)),

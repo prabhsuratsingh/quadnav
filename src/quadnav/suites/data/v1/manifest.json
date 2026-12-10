@@ -6,7 +6,7 @@
     "torch": "2.11.0+cu128",
     "numpy": "2.5.2",
     "check_device": "cpu",
-    "date": "2026-12-09"
+    "date": "2026-12-10"
   },
   "splits": {
     "CrossEmbodiment/extrapolate_large": {
@@ -70,14 +70,14 @@
       "arrays_sha256": "14004ff3e64de277c942bb8a8576e10b4b8f5e113cebfb21d19c1a28419588a9",
       "seed": 100701,
       "num_maps": 100,
-      "config_hash": "8937e0e817db44e4",
+      "config_hash": "149a20359a6e468e",
       "mean_obstacles": 22.639999389648438,
       "dynamic": false,
       "sha256": "8297627599e0c647985ce0d0605b1515519ea0efacadef0814eb99a8f4254548",
-      "drones_arrays_sha256": "02b4011cd1e6205eba3c295607754645303c9802cccb9c42cc2e6f299db1e83b",
-      "drones": "presets: crazyflie, fpv5",
-      "median_drone_radius": 0.061535000801086426,
-      "drones_sha256": "31b37785a6f5dc80043b6d649901aaa20341a983793b57f7fd51517b3c15caa8"
+      "drones_arrays_sha256": "5f78987b170ac8029ec0546ba0b625b10512eab13027d8cabe7fefd8b678ee52",
+      "drones": "presets: crazyflie, fpv5, hummingbird",
+      "median_drone_radius": 0.1860000044107437,
+      "drones_sha256": "11d3ff131296ec688ae8af5b48632eb63b98d607677f619c921f88d34a1468d5"
     },
     "DensityOOD/dense": {
       "file": "DensityOOD/dense.npz",

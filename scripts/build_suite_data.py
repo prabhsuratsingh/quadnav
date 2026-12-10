@@ -63,6 +63,7 @@ def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--version", default="v1")
     p.add_argument("--suites", nargs="+", default=None, help="only these suites (default: all of the version)")
+    p.add_argument("--splits", nargs="+", default=None, help="only these test splits of the chosen suites")
     p.add_argument("--episodes", type=int, default=None, help="maps per split (default: the protocol's)")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--check", action="store_true", help="regenerate and compare with the manifest, write nothing")
@@ -80,7 +81,8 @@ def main(argv=None):
     from quadnav.suites import get_suite
 
     threads = max(1, (os.cpu_count() or 4) // args.workers)
-    jobs = [(n, args.version, s, episodes, threads, args.check) for n in names for s in get_suite(n, args.version).test_splits]
+    jobs = [(n, args.version, s, episodes, threads, args.check) for n in names for s in get_suite(n, args.version).test_splits
+            if args.splits is None or s in args.splits]
     print(f"{len(jobs)} splits x {episodes} maps, {args.workers} workers x {threads} threads", flush=True)
     results = {}
     with mp.Pool(args.workers) as pool:

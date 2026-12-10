@@ -120,6 +120,12 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
         per_split[name] = summarize(eps)
         if env.bodies is not None:
             per_split[name]["by_size"] = success_by_size(env.bodies.radius.cpu(), eps)
+            presets = suite.split(name).drones
+            if isinstance(presets, tuple):  # named real drones, assigned to the maps in turn
+                per_split[name]["by_preset"] = {
+                    p: {"n": len(eps[i::len(presets)]),
+                        "success_rate": sum(bool(e["success"]) for e in eps[i::len(presets)]) / max(len(eps[i::len(presets)]), 1)}
+                    for i, p in enumerate(presets)}
 
     successes = {k: v[PROTOCOL.score_metric] for k, v in per_split.items()}
     ood = [successes[s] for s in suite.ood_splits if s in successes]
