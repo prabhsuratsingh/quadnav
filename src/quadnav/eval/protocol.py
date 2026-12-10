@@ -43,6 +43,8 @@ class Protocol:
     metrics: tuple = ("success_rate", "collision_rate", "oob_rate", "timeout_rate", "time_to_goal",
                       "min_clearance", "path_ratio", "return")
     score_metric: str = "success_rate"
+    # Cross-embodiment suites also report success per drone size (collision radius, metres; doubling bins).
+    size_bins: tuple = (0.0, 0.07, 0.14, 0.28, float("inf"))
     bootstrap_reps: int = 2000
     confidence: float = 0.95
 
@@ -63,7 +65,7 @@ def _jsonable(x):
 @torch.no_grad()
 def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, track="standard", budget=None,
                    env_steps=None, seed=None, algorithm=None, version=None, reset=None, dynamics=None,
-                   obs_mode=None):
+                   obs_mode=None, privileged_body=False):
     """
     Run the protocol for one trained agent on one suite. Returns a JSON-serializable result.
 
@@ -80,6 +82,8 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
                QuadParams). The result records it and is not a result on the suite itself.
     obs_mode:  the observation the policy takes: "rays" (the suite's default), "depth", or
                "state+map" (privileged track only). Recorded in the result.
+    privileged_body: cross-embodiment suites: also observe each drone's hidden parameters
+               (privileged track only). Every result there reports success per drone size.
     """
     from quadnav.core.dynamics import dynamics_name, get_dynamics
     from quadnav.registry import make  # avoid an import cycle (registry -> suites -> protocol)
@@ -97,17 +101,22 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
     obs_mode = obs_mode or suite.task.obs_mode
     if obs_mode in PRIVILEGED_OBS and track != "privileged":
         raise ValueError(f"the {obs_mode!r} observation is privileged; use track='privileged'")
+    if privileged_body and (track != "privileged" or suite.embodiment is None):
+        raise ValueError("privileged_body needs a cross-embodiment suite and track='privileged'")
     splits = list(splits or suite.test_splits)
     n = episodes or PROTOCOL.episodes_per_split
     dyn = suite.dynamics if dynamics is None else get_dynamics(dynamics)
 
     per_split = {}
     for name in splits:
-        env = make(suite.id, num_envs=n, device=device, split=name, dynamics=dyn, obs_mode=obs_mode)
+        extra = {"privileged_body": True} if privileged_body else {}
+        env = make(suite.id, num_envs=n, device=device, split=name, dynamics=dyn, obs_mode=obs_mode, **extra)
         if reset is not None:
             reset(env)
         eps = run_episodes(env, policy, torch.arange(n))
         per_split[name] = summarize(eps)
+        if env.bodies is not None:
+            per_split[name]["by_size"] = success_by_size(env.bodies.radius.cpu(), eps)
 
     successes = {k: v[PROTOCOL.score_metric] for k, v in per_split.items()}
     ood = [successes[s] for s in suite.ood_splits if s in successes]
@@ -129,6 +138,8 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
         "dynamics": dynamics_name(dyn),
         "suite_dynamics": dyn == suite.dynamics,
         "obs_mode": obs_mode,
+        "embodiment": suite.embodiment is not None,
+        "privileged_body": privileged_body,
         "partial": n != PROTOCOL.episodes_per_split or set(splits) != set(suite.test_splits),
         "score": sum(successes.values()) / len(successes),
         "in_dist_success": in_dist,
@@ -137,6 +148,18 @@ def evaluate_suite(policy, suite, device="cpu", *, splits=None, episodes=None, t
         "splits": per_split,
     }
     return _jsonable(result)
+
+
+def success_by_size(radius, episodes, bins=None):
+    """{"r 0.07-0.14": {"n": ..., "success_rate": ...}, ...} over the protocol's drone-size bins."""
+    bins = bins or PROTOCOL.size_bins
+    ok = torch.tensor([bool(e["success"]) for e in episodes])
+    out = {}
+    for lo, hi in zip(bins[:-1], bins[1:]):
+        m = (radius >= lo) & (radius < hi)
+        label = f"r<{hi:g}" if lo == 0 else (f"r>={lo:g}" if math.isinf(hi) else f"r {lo:g}-{hi:g}")
+        out[label] = {"n": int(m.sum()), "success_rate": float(ok[m].float().mean()) if m.any() else None}
+    return out
 
 
 def save_result(result, path):

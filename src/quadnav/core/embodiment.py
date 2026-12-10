@@ -38,9 +38,11 @@ nominal mass, nominal thrust-to-weight) is the known context.
 The hover action is a0 = 2 g / C_MAX - 1 for every drone whose nominal mass is right.
 """
 
+import hashlib
 import math
 from dataclasses import dataclass, fields
 
+import numpy as np
 import torch
 
 from quadnav.core.quadrotor import MOTOR_SPIN, QuadParams, _integrate_quat, quat_to_rot, yaw_quat
@@ -231,6 +233,24 @@ def sample_bodies(n, cfg: EmbodimentConfig = EmbodimentConfig(), generator=None,
 
     b = draw_bodies(cfg, stream)
     return Bodies(**{f.name: getattr(b, f.name).to(device) for f in fields(b)})
+
+
+def save_bodies(path, bodies: Bodies):
+    """Write a batch of drones to a compressed .npz (one array per Bodies field)."""
+    np.savez_compressed(path, **{f.name: getattr(bodies, f.name).cpu().numpy() for f in fields(Bodies)})
+
+
+def load_bodies(path, device="cpu") -> Bodies:
+    f = np.load(path)
+    return Bodies(**{fl.name: torch.as_tensor(f[fl.name], dtype=torch.float32, device=device) for fl in fields(Bodies)})
+
+
+def bodies_sha256(bodies: Bodies):
+    """Hash of a batch of drones' contents (independent of file compression)."""
+    h = hashlib.sha256()
+    for f in fields(Bodies):
+        h.update(np.ascontiguousarray(getattr(bodies, f.name).cpu().numpy()).tobytes())
+    return h.hexdigest()
 
 
 def fixed_bodies(p: QuadParams, n, radius=None, device="cpu") -> Bodies:

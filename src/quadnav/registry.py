@@ -61,6 +61,10 @@ def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed
     obs_mode:   "rays" (default), "depth" or "state+map" (privileged); see quadnav.core.task.
     env_kwargs: VecQuadEnv overrides (max_steps, start_pos_noise, episode_schedule, task_cfg, ...).
 
+    Cross-embodiment suites (suite.embodiment): train envs draw a new drone per episode from
+    the suite's distribution; test envs fly the split's shipped drones, drone i in env i
+    (pinned to map i by evaluation). They take no other dynamics.
+
     Train envs use the reproducible episode schedule (episode_schedule=True) and start at a
     yaw within the suite's train_start_yaw (v1: +-30 deg) of the goal direction. Test envs
     start every episode exactly at the map's start, facing the goal, as the protocol requires. Pin one map
@@ -71,6 +75,16 @@ def make(env_id, num_envs=1, device="cpu", *, split="train", num_maps=None, seed
     dyn = suite.dynamics if dynamics is None else get_dynamics(dynamics)
     task_cfg = suite.task if obs_mode is None else replace(suite.task, obs_mode=obs_mode)
     kwargs = dict(task_cfg=task_cfg, max_steps=suite.max_steps, seed=seed, **dyn.env_kwargs())
+    if suite.embodiment is not None:
+        if dyn != suite.dynamics:
+            raise ValueError(f"{suite.id} samples its own drones; it takes no dynamics preset")
+        if split == "train":
+            kwargs["embodiment"] = suite.embodiment
+        else:
+            bodies = suite.load_drones(split, device)
+            if num_envs > len(bodies):
+                raise ValueError(f"{suite.id}/{split} has {len(bodies)} test drones, one per map; got num_envs={num_envs}")
+            kwargs["embodiment"] = bodies.index(slice(0, num_envs))
     if split == "train":
         maps = load_maps(suite.train_forest, num_maps or PROTOCOL.train_maps, seed, device, suite.train_motion,
                          cache_dir=cache_dir)

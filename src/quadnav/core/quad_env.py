@@ -20,7 +20,8 @@ terminations always use the true state.
 Cross-embodiment (embodiment=..., off by default, see quadnav.core.embodiment):
 every env flies its own drone, in the mass-normalized CTBR action interface.
 An EmbodimentConfig draws a new drone for each episode (from the episode hash
-under episode_schedule); a QuadParams flies that one drone in every env. The
+under episode_schedule); a QuadParams flies that one drone in every env; a Bodies batch
+of num_envs drones pins drone i to env i for every episode (evaluation). The
 drone's collision radius replaces task_cfg.drone_radius, and each observation
 ends with its known context (privileged_body=True: also its hidden parameters).
 quad_params still sets dt and substeps. Not combinable with `randomization`.
@@ -110,8 +111,10 @@ class VecQuadEnv:
             raise ValueError("action_latency must be >= 0")
 
         # Cross-embodiment.
-        if embodiment is not None and not isinstance(embodiment, (emb.EmbodimentConfig, QuadParams)):
-            raise TypeError("embodiment must be an EmbodimentConfig, a QuadParams, or None")
+        if embodiment is not None and not isinstance(embodiment, (emb.EmbodimentConfig, QuadParams, emb.Bodies)):
+            raise TypeError("embodiment must be an EmbodimentConfig, a QuadParams, a Bodies batch, or None")
+        if isinstance(embodiment, emb.Bodies) and len(embodiment) != num_envs:
+            raise ValueError(f"a Bodies embodiment pins one drone per env: got {len(embodiment)} for {num_envs} envs")
         if embodiment is not None and randomization is not None:
             raise ValueError("embodiment already randomizes the drone; use EmbodimentConfig mismatch ranges "
                              "instead of `randomization`")
@@ -130,6 +133,9 @@ class VecQuadEnv:
             self.emb_quad = emb.EmbodiedQuadrotor(quad_params.dt, quad_params.substeps)
             if isinstance(embodiment, QuadParams):
                 self.bodies = emb.fixed_bodies(embodiment, num_envs, device=self.device)
+            elif isinstance(embodiment, emb.Bodies):
+                self.bodies = emb.Bodies(**{f.name: getattr(embodiment, f.name).to(self.device).clone()
+                                            for f in fields(emb.Bodies)})
             else:
                 self.bodies = emb.sample_bodies(num_envs, embodiment, torch.Generator().manual_seed(seed),
                                                 device=self.device)

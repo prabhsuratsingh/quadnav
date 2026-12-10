@@ -25,6 +25,7 @@ def _build_one(job):
     import numpy as np
     import torch
 
+    from quadnav import embodiment as emb
     from quadnav.suites import arrays_sha256, file_sha256, get_suite
 
     name, version, split, episodes, threads, check = job
@@ -46,6 +47,15 @@ def _build_one(job):
         os.makedirs(path.parent, exist_ok=True)
         bank.save(str(path))
         entry["sha256"] = file_sha256(path)
+    drones = suite.split(split).drones
+    if drones is not None:  # cross-embodiment: the split's test drones ship next to its maps
+        bodies = suite.split(split).make_drones(len(bank))
+        entry["drones_arrays_sha256"] = emb.bodies_sha256(bodies)
+        entry["drones"] = "presets: " + ", ".join(drones) if isinstance(drones, tuple) else "distribution"
+        entry["median_drone_radius"] = float(bodies.radius.median())
+        if not check:
+            emb.save_bodies(str(suite.drones_file(split)), bodies)
+            entry["drones_sha256"] = file_sha256(suite.drones_file(split))
     return f"{name}/{split}", entry, time.time() - t0
 
 
@@ -81,7 +91,8 @@ def main(argv=None):
     manifest_path = base.DATA_DIR / args.version / "manifest.json"
     old = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"splits": {}}
     if args.check:
-        bad = [k for k, e in results.items() if old["splits"].get(k, {}).get("arrays_sha256") != e["arrays_sha256"]]
+        bad = [k for k, e in results.items() if any(old["splits"].get(k, {}).get(h) != e.get(h)
+                                                    for h in ("arrays_sha256", "drones_arrays_sha256"))]
         print("OK: regenerated maps match the manifest" if not bad else f"MISMATCH: {bad}")
         sys.exit(1 if bad else 0)
 

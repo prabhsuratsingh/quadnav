@@ -56,15 +56,18 @@ def build_envs(args, device):
         suite = spec["suite"]
         train_maps = load_maps(suite.train_forest, args.train_maps, args.seed, device, suite.train_motion)
         yaw = getattr(args, "start_yaw_noise", None)
+        emb = {} if suite.embodiment is None else {"embodiment": suite.embodiment}  # cross-embodiment suites
         env = VecQuadEnv(train_maps, args.num_envs, task_cfg=spec["task"], max_steps=args.max_episode_steps,
                          seed=args.seed, compile=args.compile, episode_schedule=True,
-                         start_yaw_noise=suite.train_start_yaw if yaw is None else yaw, **dyn)
+                         start_yaw_noise=suite.train_start_yaw if yaw is None else yaw, **dyn, **emb)
         eval_sets = {}
         for name in suite.test_splits:
             bank = suite.load_split(name, device)
-            eval_sets[name] = VecQuadEnv(bank, min(args.eval_episodes, len(bank)), task_cfg=spec["task"],
-                                         max_steps=args.max_episode_steps, start_pos_noise=0.0, start_yaw_noise=0.0,
-                                         seed=1, **dyn)
+            n = min(args.eval_episodes, len(bank))
+            drones = suite.load_drones(name, device)
+            emb = {} if drones is None else {"embodiment": drones.index(slice(0, n))}  # drone i flies map i
+            eval_sets[name] = VecQuadEnv(bank, n, task_cfg=spec["task"], max_steps=args.max_episode_steps,
+                                         start_pos_noise=0.0, start_yaw_noise=0.0, seed=1, **dyn, **emb)
         return env, eval_sets
     train_maps = load_maps(spec["train"], args.train_maps, args.seed, device, spec["motion"])
     env = VecQuadEnv(train_maps, args.num_envs, task_cfg=spec["task"], max_steps=args.max_episode_steps,
@@ -113,6 +116,9 @@ def main(args):
 
     env, eval_sets = build_envs(args, device)
     task = env.task
+    if env.bodies is not None and not args.model_free:
+        raise SystemExit("MBPO's model rollouts do not pass each drone's radius and scale to the task functions yet; "
+                         "use --model-free on cross-embodiment suites")
 
     cfg = MBPOConfig(
         model_free=args.model_free,
