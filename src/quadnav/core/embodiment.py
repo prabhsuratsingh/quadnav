@@ -70,8 +70,8 @@ class EmbodimentConfig:
     thrust_to_weight: tuple = (1.8, 5.0)  # log-uniform; presets 2.25, 4.5
     motor_tau: tuple = (0.015, 0.06)  # [s], log-uniform; presets 0.030, 0.033
     drag_per_mass: tuple = (0.15, 0.7)  # horizontal drag / mass [1/s], log-uniform; presets 0.50, 0.33
-    drag_z_ratio: tuple = (0.4, 0.8)  # presets 0.46, 0.60
-    torque_coeff_per_arm: tuple = (0.12, 0.65)  # yaw torque per newton / arm; presets 0.63, 0.13
+    drag_z_ratio: tuple = (0.0, 0.8)  # presets 0.46, 0.60, 0 (the Hummingbird model has no axial drag)
+    torque_coeff_per_arm: tuple = (0.08, 0.65)  # yaw torque per newton / arm; presets 0.63, 0.13, 0.094
     # Onboard rate loop, tuned to the motors: k_p * motor_tau, roll and pitch (yaw gain is half).
     # A P loop on a first-order motor has damping 1 / (2 sqrt(k_p tau)); presets 0.60 and 0.66.
     rate_kp_tau: tuple = (0.45, 0.8)  # damping 0.56 to 0.75
@@ -126,7 +126,8 @@ class Bodies:
             torch.log(self.inertia[:, 0] / self.inertia_nominal[:, 0]),
             torch.log(self.f_max / self.f_max_nominal),
             torch.log(self.motor_tau / 0.03),
-            torch.log(self.drag[:, 0] / self.mass), torch.log(self.drag[:, 2] / self.drag[:, 0]),
+            torch.log((self.drag[:, 0] / self.mass).clamp(min=1e-3)),
+            self.drag[:, 2] / self.drag[:, 0].clamp(min=1e-9),  # a plain ratio: it can be 0 (no axial drag)
             torch.log(self.torque_coeff / self.arm),
             torch.log(self.rate_kp[:, 0] * self.motor_tau / 0.6),
             torch.log(self.inertia[:, 0] / (self.mass * self.arm ** 2)),

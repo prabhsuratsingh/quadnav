@@ -26,14 +26,25 @@ def _build_one(job):
     import torch
 
     from quadnav import embodiment as emb
-    from quadnav.suites import arrays_sha256, file_sha256, get_suite
+    from quadnav import MapBank
+    from quadnav.suites import arrays_sha256, file_sha256, get_suite, manifest
 
-    name, version, split, episodes, threads, check = job
+    name, version, split, episodes, threads, check, drones_only = job
     torch.set_num_threads(threads)
     suite = get_suite(name, version)
     t0 = time.time()
-    bank = suite.generate_split(split, episodes)
     path = suite.data_file(split)
+    if drones_only:  # keep the shipped maps, after checking that the split still generates them
+        old = manifest(version)["splits"][f"{name}/{split}"]
+        if file_sha256(path) != old["sha256"]:
+            raise RuntimeError(f"{name}/{split}: the map file does not match its manifest checksum")
+        bank, fresh = MapBank.load(str(path)), suite.generate_split(split, 1)
+        same = torch.equal(fresh.obstacles[0], bank.obstacles[0]) and torch.equal(fresh.starts[0], bank.starts[0]) \
+            and torch.equal(fresh.goals[0], bank.goals[0])
+        if not same or suite.split(split).seed != old["seed"]:
+            raise RuntimeError(f"{name}/{split}: the split's maps changed too; rebuild without --drones-only")
+    else:
+        bank = suite.generate_split(split, episodes)
     entry = {
         "file": f"{name}/{split}.npz",
         "arrays_sha256": arrays_sha256(bank),
@@ -44,8 +55,9 @@ def _build_one(job):
         "dynamic": bank.dynamic,
     }
     if not check:
-        os.makedirs(path.parent, exist_ok=True)
-        bank.save(str(path))
+        if not drones_only:
+            os.makedirs(path.parent, exist_ok=True)
+            bank.save(str(path))
         entry["sha256"] = file_sha256(path)
     drones = suite.split(split).drones
     if drones is not None:  # cross-embodiment: the split's test drones ship next to its maps
@@ -66,6 +78,8 @@ def main(argv=None):
     p.add_argument("--splits", nargs="+", default=None, help="only these test splits of the chosen suites")
     p.add_argument("--episodes", type=int, default=None, help="maps per split (default: the protocol's)")
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--drones-only", action="store_true",
+                   help="rebuild only the test drones of cross-embodiment splits, keeping their verified maps")
     p.add_argument("--check", action="store_true", help="regenerate and compare with the manifest, write nothing")
     args = p.parse_args(argv)
 
@@ -81,8 +95,9 @@ def main(argv=None):
     from quadnav.suites import get_suite
 
     threads = max(1, (os.cpu_count() or 4) // args.workers)
-    jobs = [(n, args.version, s, episodes, threads, args.check) for n in names for s in get_suite(n, args.version).test_splits
-            if args.splits is None or s in args.splits]
+    jobs = [(n, args.version, s, episodes, threads, args.check, args.drones_only) for n in names for s in get_suite(n, args.version).test_splits
+            if (args.splits is None or s in args.splits)
+            and (not args.drones_only or get_suite(n, args.version).split(s).drones is not None)]
     print(f"{len(jobs)} splits x {episodes} maps, {args.workers} workers x {threads} threads", flush=True)
     results = {}
     with mp.Pool(args.workers) as pool:

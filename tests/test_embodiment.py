@@ -1,11 +1,15 @@
 """VecQuadEnv / Task with cross-embodiment: parity with the preset path, reproducibility, layout, radius."""
 
+import math
+
 import pytest
 import torch
 
-from quadnav.core.dynamics import CRAZYFLIE, Randomization
+from quadnav.core import embodiment as emb
+from quadnav.core.dynamics import CRAZYFLIE, FPV5, HUMMINGBIRD, Randomization
 from quadnav.core.embodiment import C_MAX, GRAVITY, EmbodimentConfig, to_quadrotor_action
 from quadnav.core.quad_env import HIDDEN_DIM, KNOWN_CONTEXT_DIM, VecQuadEnv
+from quadnav.core.quadrotor import QuadParams
 from quadnav.core.task import TaskConfig
 from quadnav.suites import get_suite
 
@@ -117,3 +121,67 @@ def test_invalid_combinations(bank):
     env.reset()
     with pytest.raises(ValueError):
         env.task.obs(env.state, env.goal, env.map_id, env.steps)  # context missing
+
+
+# ---------------------------------------------------------------- every drone must be flyable
+def _suite_drones():
+    suite = get_suite("CrossEmbodiment")
+    drones = {name: suite.load_drones(name) for name in suite.test_splits}
+    drones["train"] = emb.sample_bodies(2000, suite.embodiment, torch.Generator().manual_seed(0))
+    return drones
+
+
+@pytest.mark.parametrize("split", ["train", *get_suite("CrossEmbodiment").test_splits])
+def test_drones_hover_and_settle_after_a_rate_step(split):
+    """At the integration step the suite really uses for each drone (0.05 sqrt(s) s, 5 substeps):
+    no drift at the shared hover action, and a roll-rate step settles within 0.5 s without ringing."""
+    b = _suite_drones()[split]
+    n, h = len(b), 0.01 * (b.radius / TaskConfig().drone_radius).sqrt()
+    quad = emb.EmbodiedQuadrotor(dt=0.01, substeps=1)
+    hover = torch.tensor([emb.hover_action(), 0.0, 0.0, 0.0]).expand(n, 4)
+    x = emb.hover_state(b, torch.zeros(n, 3))
+    for _ in range(200):
+        x = quad.step(x, hover, b, dt=h)
+    if split == "payload":  # heavier than the controller assumes: every drone sinks until compensated
+        assert (x[:, 2] < -0.1).all()
+    else:
+        assert x[:, :3].norm(dim=-1).max() < 1e-3
+
+    x = emb.hover_state(b, torch.zeros(n, 3))
+    step = hover.clone()
+    step[:, 1] = 0.3
+    ratio = []
+    for _ in range(int(0.7 / float(h.min())) + 1):
+        x = quad.step(x, step, b, dt=h)
+        ratio.append(x[:, 10] / (0.3 * emb.MAX_RATE[0]))
+    ratio = torch.stack(ratio, 1)
+    t = torch.arange(1, ratio.shape[1] + 1)[None] * h[:, None]
+    assert ratio[t <= 0.7].max() < 1.25  # overshoot
+    assert (ratio[(t >= 0.5) & (t <= 0.7)] - 1).abs().max() < 0.05  # settled
+
+
+@pytest.mark.parametrize("split", ["train", *get_suite("CrossEmbodiment").test_splits])
+def test_hidden_params_are_finite_and_roughly_unit_scaled(split):
+    b = _suite_drones()[split]
+    for v in (b.hidden_params(), b.known_context()):
+        assert v.isfinite().all() and v.abs().max() < 5
+
+
+def test_hidden_params_without_drag():
+    assert emb.fixed_bodies(QuadParams(drag=0.0, motor_tau=0.03), 2).hidden_params().isfinite().all()
+
+
+def test_training_range_covers_the_real_presets():
+    """Each real drone lies inside every sampled range (log-normal laws: within the 2 sd clip)."""
+    cfg = EmbodimentConfig()
+    inside = lambda v, r: r[0] * (1 - 1e-6) <= v <= r[1] * (1 + 1e-6)
+    for p in (CRAZYFLIE, FPV5, HUMMINGBIRD):
+        L, m, (jx, jy, jz) = p.arm_length, p.mass, p.inertia
+        assert inside(L, cfg.arm)
+        assert abs(math.log(m / (cfg.mass_coeff * L ** cfg.mass_exp))) <= 2 * cfg.mass_sigma
+        assert abs(math.log(jx / (cfg.inertia_coeff * m * L ** 2))) <= 2 * cfg.inertia_sigma
+        assert inside(jy / jx, cfg.inertia_y_ratio) and inside(p.thrust_to_weight, cfg.thrust_to_weight)
+        assert inside(p.motor_tau, cfg.motor_tau) and inside(p.rate_kp[0] * p.motor_tau, cfg.rate_kp_tau)
+        assert inside(p.torque_coeff / L, cfg.torque_coeff_per_arm)
+        assert inside(p.drag[0] / m, cfg.drag_per_mass) and inside(p.drag[2] / p.drag[0], cfg.drag_z_ratio)
+        assert inside(jz / jx, cfg.inertia_z_ratio)
