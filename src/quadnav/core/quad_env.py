@@ -16,12 +16,32 @@ Optional realism (all off by default, see quadnav.core.dynamics): domain
 randomization, sensor noise, wind and action latency. With any of them on, the
 true state (env.state) no longer determines the next observation; the reward and
 terminations always use the true state.
+
+Cross-embodiment (embodiment=..., off by default, see quadnav.core.embodiment):
+every env flies its own drone, in the mass-normalized CTBR action interface.
+An EmbodimentConfig draws a new drone for each episode (from the episode hash
+under episode_schedule); a QuadParams flies that one drone in every env; a Bodies batch
+of num_envs drones pins drone i to env i for every episode (evaluation). The
+drone's collision radius replaces task_cfg.drone_radius, and each observation
+ends with its known context (privileged_body=True: also its hidden parameters).
+quad_params still sets dt and substeps. Not combinable with `randomization`.
+
+With task_cfg.body_scaling="froude" (needs an embodiment), each env's world is the
+canonical map scaled to its drone (see quadnav.core.task): the drone starts at
+s * start and flies to s * goal, with s = radius / task_cfg.drone_radius, and the task
+functions take `scale` in place of `radius`. Episode time scales like every other time,
+by sqrt(s): env i is truncated after step_limit[i] = ceil(max_steps * sqrt(s_i)) steps,
+the same canonical duration for every drone. With task_cfg.policy_rate="scaled", env i
+instead steps with its own control period control_dt[i] = dt * sqrt(s_i), so every step is
+dt of canonical time and every episode is max_steps steps.
 """
 
 import math
+from dataclasses import fields, replace
 
 import torch
 
+from quadnav.core import embodiment as emb
 from quadnav.core.dynamics import Randomization, SensorNoise, Wind
 from quadnav.core.quadrotor import (
     ACTION_DIM,
@@ -39,6 +59,8 @@ from quadnav.core.task import Task, TaskConfig
 _MASK32 = 0xFFFFFFFF
 # Hash stream indices of the per-episode draws (0: map, 1-3: start offset, 4: yaw).
 _U_SCALE, _U_WIND = 5, 5 + len(SCALE_KEYS)
+_U_BODY = _U_WIND + 2  # embodiment streams: _U_BODY + [0, MAX_BODY_ATTEMPTS * NUM_BODY_STREAMS)
+KNOWN_CONTEXT_DIM, HIDDEN_DIM = 4, 9
 _NOISE_SEED_OFFSET = 0x5EED
 
 
@@ -73,6 +95,8 @@ class VecQuadEnv:
         sensor_noise: SensorNoise = None,
         wind: Wind = None,
         action_latency: float = 0.0,
+        embodiment=None,
+        privileged_body: bool = False,
     ):
         self.maps = map_bank
         self.device = map_bank.device
@@ -88,12 +112,46 @@ class VecQuadEnv:
         if action_latency < 0:
             raise ValueError("action_latency must be >= 0")
 
+        # Cross-embodiment.
+        if embodiment is not None and not isinstance(embodiment, (emb.EmbodimentConfig, QuadParams, emb.Bodies)):
+            raise TypeError("embodiment must be an EmbodimentConfig, a QuadParams, a Bodies batch, or None")
+        if isinstance(embodiment, emb.Bodies) and len(embodiment) != num_envs:
+            raise ValueError(f"a Bodies embodiment pins one drone per env: got {len(embodiment)} for {num_envs} envs")
+        if embodiment is not None and randomization is not None:
+            raise ValueError("embodiment already randomizes the drone; use EmbodimentConfig mismatch ranges "
+                             "instead of `randomization`")
+        if embodiment is not None and quad_params.action_mode != "ctbr":
+            raise ValueError("embodiment uses the mass-normalized ctbr interface")
+        if privileged_body and embodiment is None:
+            raise ValueError("privileged_body needs an embodiment")
+        if task_cfg.body_scaling != "none" and embodiment is None:
+            raise ValueError("body_scaling scales the task to each env's drone: it needs an embodiment")
+        if task_cfg.policy_rate == "scaled" and action_latency > 0:
+            raise ValueError("action latency with a per-drone policy rate is not supported yet")
+        self.embodiment = embodiment
+        self.privileged_body = privileged_body
+        self.bodies = None
+        if embodiment is not None:
+            ctx = KNOWN_CONTEXT_DIM + (HIDDEN_DIM if privileged_body else 0)
+            task_cfg = replace(task_cfg, context_dim=ctx)
+            self.emb_quad = emb.EmbodiedQuadrotor(quad_params.dt, quad_params.substeps)
+            if isinstance(embodiment, QuadParams):
+                self.bodies = emb.fixed_bodies(embodiment, num_envs, device=self.device)
+            elif isinstance(embodiment, emb.Bodies):
+                self.bodies = emb.Bodies(**{f.name: getattr(embodiment, f.name).to(self.device).clone()
+                                            for f in fields(emb.Bodies)})
+            else:
+                self.bodies = emb.sample_bodies(num_envs, embodiment, torch.Generator().manual_seed(seed),
+                                                device=self.device)
+
         self.quad = Quadrotor(quad_params, self.device)
         self.task = Task(map_bank, task_cfg)
         self.obs_dim = self.task.obs_dim
         self.action_dim = ACTION_DIM
         self.dt = quad_params.dt
         self.hover_action = self.quad.hover_command  # [4]
+        if embodiment is not None:
+            self.hover_action = torch.tensor([emb.hover_action(), 0.0, 0.0, 0.0], device=self.device)
         # Action dims that set thrust: a[0] in ctbr mode, all four in rotor mode.
         self.thrust_dims = torch.tensor([True] * 4 if quad_params.action_mode == "rotor" else [True, False, False, False],
                                         device=self.device)
@@ -128,7 +186,7 @@ class VecQuadEnv:
         if max(self._lag) > 0:
             self.act_buf = self.hover_action.expand(max(self._lag) + 1, num_envs, ACTION_DIM).clone()
 
-        self.x = self.quad.hover_state(num_envs)
+        self.x = self.quad.hover_state(num_envs) if embodiment is None else emb.hover_state(self.bodies)
         self.map_id = torch.zeros(num_envs, dtype=torch.long, device=self.device)
         self.goal = torch.zeros(num_envs, 3, device=self.device)
         self.steps = torch.zeros(num_envs, dtype=torch.long, device=self.device)
@@ -147,6 +205,71 @@ class VecQuadEnv:
         if keys is None:
             return self._rand(idx.numel(), count)
         return torch.stack([hash_uniform(*keys, torch.full_like(idx, j0 + j)) for j in range(count)], -1).float()
+
+    def _draw_bodies(self, idx, keys):
+        """New drones for env slots `idx` (EmbodimentConfig only)."""
+        k = idx.numel()
+        if keys is None:
+            cache = {}
+
+            def stream(j):
+                if j not in cache:
+                    cache[j] = self._rand(k)
+                return cache[j]
+        else:
+            def stream(j):
+                return hash_uniform(*keys, torch.full_like(idx, _U_BODY + j)).float()
+        new = emb.draw_bodies(self.embodiment, stream)
+        for f in fields(new):
+            getattr(self.bodies, f.name)[idx] = getattr(new, f.name)
+
+    def body_context(self, idx=None):
+        """[N, context_dim] (or [len(idx), ...]): known context, plus hidden parameters if privileged."""
+        b = self.bodies if idx is None else self.bodies.index(idx)
+        ctx = b.known_context()
+        return torch.cat([ctx, b.hidden_params()], -1) if self.privileged_body else ctx
+
+    @property
+    def radius(self):
+        """Per-env collision radius [N], or None (task_cfg.drone_radius for every env)."""
+        return None if self.bodies is None else self.bodies.radius
+
+    @property
+    def body_scale(self):
+        """Per-env body scale s [N] under body_scaling="froude" (the world is the canonical map times s), else None."""
+        if self.bodies is None or self.task.cfg.body_scaling == "none":
+            return None
+        return self.bodies.radius / self.task.cfg.drone_radius
+
+    @property
+    def scaled_rate(self):
+        """Does each env's control period scale with its drone (task_cfg.policy_rate="scaled")?"""
+        return self.task.cfg.policy_rate == "scaled"
+
+    @property
+    def control_dt(self):
+        """Per-env control period [N] in seconds: dt, or dt * sqrt(s) with a scaled policy rate."""
+        if self.scaled_rate:
+            return self.dt * self.body_scale.sqrt()
+        return torch.full((self.n,), self.dt, device=self.device)
+
+    @property
+    def step_limit(self):
+        """Per-env episode limit in env steps [N] (long): max_steps, or max_steps * sqrt(s) under body
+        scaling at a fixed policy rate (with a scaled rate every env step is the same canonical time)."""
+        s = self.body_scale
+        if s is None or self.scaled_rate:
+            return torch.full((self.n,), self.max_steps, dtype=torch.long, device=self.device)
+        return torch.ceil(self.max_steps * s.sqrt() - 1e-6).long()
+
+    def _task_body(self, idx=None):
+        """(radius, scale) keyword values for task.outcome / task.obs, for env slots idx (all if None)."""
+        if self.bodies is None:
+            return None, None
+        scale = self.body_scale
+        if scale is not None:
+            return None, (scale if idx is None else scale[idx]).clone()
+        return (self.bodies.radius if idx is None else self.bodies.radius[idx]).clone(), None
 
     def _reset_idx(self, idx):
         k = idx.numel()
@@ -186,9 +309,18 @@ class VecQuadEnv:
         if self.act_buf is not None:
             self.act_buf[:, idx] = self.hover_action
 
-        self.x[idx] = self.quad.hover_state(k, start, yaw, mass_scale, thrust_scale)
+        goal = self.maps.goals[maps]
+        if isinstance(self.embodiment, emb.EmbodimentConfig):
+            self._draw_bodies(idx, keys)
+        if self.task.cfg.body_scaling != "none":  # the canonical map, scaled to each drone
+            s = self.body_scale[idx][:, None]
+            start, goal = start * s, goal * s
+        if self.embodiment is None:
+            self.x[idx] = self.quad.hover_state(k, start, yaw, mass_scale, thrust_scale)
+        else:
+            self.x[idx] = emb.hover_state(self.bodies.index(idx), start, yaw)
         self.map_id[idx] = maps
-        self.goal[idx] = self.maps.goals[maps]
+        self.goal[idx] = goal
         self.steps[idx] = 0
         self.ep_return[idx] = 0.0
         self.ep_min_clearance[idx] = float("inf")
@@ -227,10 +359,14 @@ class VecQuadEnv:
             d = torch.where(drop, torch.full_like(d, self.task.cfg.ray_max), d)
         return d.clamp(0.0, self.task.cfg.ray_max)
 
-    def _observe(self, state, goal, map_id, t):
+    def _observe(self, state, goal, map_id, t, idx=None):
+        """Observations of env slots `idx` (all if None); state etc. are already those rows."""
+        ctx = None if self.bodies is None else self.body_context(idx)
+        scale = self._task_body(idx)[1]
         if self.sensor_noise is None:
-            return self.task.obs(state, goal, map_id, t)
-        return self.task.obs(state, goal, map_id, t, sensed_state=self._noisy_state(state), ray_noise=self._ray_noise)
+            return self.task.obs(state, goal, map_id, t, context=ctx, scale=scale)
+        return self.task.obs(state, goal, map_id, t, sensed_state=self._noisy_state(state), ray_noise=self._ray_noise,
+                             context=ctx, scale=scale)
 
     def _command(self, action):
         """The action the motors receive in each substep (action latency)."""
@@ -243,9 +379,10 @@ class VecQuadEnv:
         if self.wind is None:
             return None
         air = self.wind_mean + self.gust  # held over the period
-        e = math.exp(-self.dt / self.wind.gust_tau)
+        e = torch.exp(-self.control_dt / self.wind.gust_tau)[:, None] if self.scaled_rate else \
+            math.exp(-self.dt / self.wind.gust_tau)
         n = torch.randn(self.n, 3, generator=self.noise_rng, device=self.device)
-        self.gust = self.gust * e + self.gust_std * math.sqrt(1 - e * e) * n
+        self.gust = self.gust * e + self.gust_std * (torch.sqrt(1 - e * e) if torch.is_tensor(e) else math.sqrt(1 - e * e)) * n
         return air
 
     # ------------------------------------------------------------------
@@ -266,14 +403,24 @@ class VecQuadEnv:
         goal = self.goal.clone()
         t = self.steps.clone()  # episode step of `state`
 
-        self.x = self.quad.step(self.x, self._command(action), self.scale, self._advance_wind())
+        radius, scale = self._task_body()
+        limit = self.step_limit  # of the drones flying this step (bodies change at reset)
+        context = None if self.bodies is None else self.body_context()
+        if self.embodiment is None:
+            self.x = self.quad.step(self.x, self._command(action), self.scale, self._advance_wind())
+        else:
+            dt = self.control_dt if self.scaled_rate else None  # this step's drones (bodies change at reset)
+            self.x = self.emb_quad.step(self.x, self._command(action), self.bodies, self._advance_wind(), dt=dt)
         next_state = sim_to_state(self.x)
         self.steps += 1
 
-        reward, terminated, info = self.task.outcome(state, action, next_state, goal, map_id, t)
-        truncated = (self.steps >= self.max_steps) & ~terminated
+        reward, terminated, info = self.task.outcome(state, action, next_state, goal, map_id, t, radius=radius,
+                                                     scale=scale)
+        truncated = (self.steps >= limit) & ~terminated
         done = terminated | truncated
-        next_obs = self._observe(next_state, goal, map_id, t + 1)
+        next_obs = self.task.obs(next_state, goal, map_id, t + 1, context=context, scale=scale) if self.sensor_noise is None else \
+            self.task.obs(next_state, goal, map_id, t + 1, sensed_state=self._noisy_state(next_state),
+                          ray_noise=self._ray_noise, context=context, scale=scale)
 
         self.ep_return += reward
         self.ep_min_clearance = torch.minimum(self.ep_min_clearance, info["clearance"])
@@ -296,7 +443,7 @@ class VecQuadEnv:
         obs = next_obs.clone()
         if done_idx.numel():
             obs[done_idx] = self._observe(self.state[done_idx], self.goal[done_idx], self.map_id[done_idx],
-                                          self.steps[done_idx])
+                                          self.steps[done_idx], idx=done_idx)
         self.obs = obs
 
         return {
@@ -314,4 +461,9 @@ class VecQuadEnv:
             "t": t,
             "info": info,
             "episode": episode,
+            # Cross-embodiment (None otherwise): the drone that made this transition, for
+            # model rollouts, which must call task.obs / task.outcome with the same values.
+            "radius": radius,
+            "scale": scale,
+            "body_context": context,
         }

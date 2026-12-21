@@ -8,10 +8,10 @@ import torch
 
 import quadnav
 from quadnav import Dynamics, QuadParams, Quadrotor, Randomization, SensorNoise, Wind
-from quadnav.core.dynamics import CRAZYFLIE, FPV5, PRESETS, dynamics_name
+from quadnav.core.dynamics import CRAZYFLIE, FPV5, HUMMINGBIRD, PRESETS, dynamics_name
 from quadnav.core.quadrotor import SCALE_KEYS, mixer_matrix, sim_to_state
 
-BODIES = {"default": QuadParams(), "crazyflie": CRAZYFLIE, "fpv5": FPV5}
+BODIES = {"default": QuadParams(), "crazyflie": CRAZYFLIE, "fpv5": FPV5, "hummingbird": HUMMINGBIRD}
 
 
 def run(quad, x, action, seconds, **kw):
@@ -219,7 +219,7 @@ def test_presets_and_make():
 
 
 def test_realistic_presets_run_with_moving_obstacles():
-    for name in ("crazyflie-realistic", "fpv5-realistic"):
+    for name in ("crazyflie-realistic", "fpv5-realistic", "hummingbird-realistic"):
         env = quadnav.make("QuadNav-Dynamic-v1", num_envs=8, split="fast", dynamics=name)
         env.reset(torch.arange(8))
         for _ in range(20):

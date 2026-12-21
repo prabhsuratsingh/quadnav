@@ -8,6 +8,12 @@ Loading checks both, so a corrupted file or a suite definition that changed with
 data fails loudly instead of silently changing the test set.
 
 Train maps are not shipped: they are generated from the run's seed (see quadnav.make).
+
+Cross-embodiment suites (Suite.embodiment set) also fix the test drones: each split's
+`drones` is a distribution (EmbodimentConfig) or a tuple of preset names, and its 100
+drones ship next to its maps in <split>.drones.npz, drone i flying map i. They are
+checked like the maps (file SHA-256 and the split's configuration hash, which covers the
+drones), so a change to the sampler cannot silently change the test set.
 """
 
 import dataclasses
@@ -19,8 +25,10 @@ from functools import cache
 from pathlib import Path
 
 import numpy as np
+import torch
 
-from quadnav.core.dynamics import Dynamics
+from quadnav.core import embodiment as emb
+from quadnav.core.dynamics import Dynamics, get_dynamics
 from quadnav.core.forest import ForestConfig, MapBank
 from quadnav.core.motion import MotionConfig
 from quadnav.core.task import TaskConfig
@@ -37,12 +45,32 @@ class Split:
     motion: MotionConfig = field(default_factory=MotionConfig)
     seed: int = 0
     description: str = ""
+    # Cross-embodiment: the test drones, an EmbodimentConfig (sampled from `seed`) or a tuple of
+    # preset names ("crazyflie", "fpv5"), assigned to the maps in turn. None: no embodiment.
+    drones: object = None
 
     def config_hash(self):
-        """Hash of everything that determines the maps (not the description)."""
-        desc = json.dumps({"forest": dataclasses.asdict(self.forest), "motion": dataclasses.asdict(self.motion),
-                           "seed": self.seed}, sort_keys=True, default=list)
+        """Hash of everything that determines the maps and drones (not the description)."""
+        d = {"forest": dataclasses.asdict(self.forest), "motion": dataclasses.asdict(self.motion), "seed": self.seed}
+        if self.drones is not None:  # absent for the plain suites, so their hashes are unchanged
+            d["drones"] = _drones_desc(self.drones)
+        desc = json.dumps(d, sort_keys=True, default=list)
         return hashlib.sha256(desc.encode()).hexdigest()[:16]
+
+    def make_drones(self, n):
+        """The split's n test drones, generated on CPU (how the shipped files were made)."""
+        if isinstance(self.drones, emb.EmbodimentConfig):
+            return emb.sample_bodies(n, self.drones, torch.Generator().manual_seed(self.seed))
+        quads = [get_dynamics(name).quad for name in self.drones]
+        return emb.Bodies.cat([emb.fixed_bodies(quads[i % len(quads)], 1) for i in range(n)])
+
+
+def _drones_desc(drones):
+    if isinstance(drones, emb.EmbodimentConfig):
+        return {"distribution": dataclasses.asdict(drones)}
+    if isinstance(drones, tuple) and all(isinstance(d, str) for d in drones):
+        return {"presets": [{name: dataclasses.asdict(get_dynamics(name).quad)} for name in drones]}
+    raise TypeError(f"Split.drones must be an EmbodimentConfig or a tuple of preset names, got {drones!r}")
 
 
 @dataclass
@@ -61,6 +89,8 @@ class Suite:
     # goal direction; test episodes always start facing it (yaw 0). +-30 deg keeps some heading variety
     # without asking a body-fixed camera to search for the goal, a skill the tests never use.
     train_start_yaw: float = math.radians(30.0)
+    # Cross-embodiment: the training distribution of drones (every split must then fix its test drones).
+    embodiment: emb.EmbodimentConfig = None
 
     def __post_init__(self):
         if "train" in self.splits:
@@ -71,6 +101,11 @@ class Suite:
         if len(dyn) > 1:
             raise ValueError(f"{self.name}: train and test splits must agree on moving vs static obstacles "
                              "(they share one observation layout)")
+        with_drones = {name for name, s in self.splits.items() if s.drones is not None}
+        if self.embodiment is not None and with_drones != set(self.splits):
+            raise ValueError(f"{self.name}: a cross-embodiment suite needs test drones in every split")
+        if self.embodiment is None and with_drones:
+            raise ValueError(f"{self.name}: splits {sorted(with_drones)} have drones but the suite has no embodiment")
 
     @property
     def id(self):
@@ -92,6 +127,33 @@ class Suite:
     # ------------------------------------------------------------------
     def data_file(self, name):
         return DATA_DIR / self.version / self.name / f"{name}.npz"
+
+    def drones_file(self, name):
+        return DATA_DIR / self.version / self.name / f"{name}.drones.npz"
+
+    def load_drones(self, name, device="cpu", num=None):
+        """
+        The split's test drones (a Bodies batch, drone i for map i), or None without an embodiment.
+        Frozen suites load the shipped file, verified against the manifest; others generate
+        them from the split's seed (num drones, by default the protocol's number of episodes).
+        """
+        s = self.split(name)
+        if s.drones is None:
+            return None
+        entry = manifest(self.version).get("splits", {}).get(f"{self.name}/{name}")
+        if entry is None or "drones_sha256" not in entry:
+            if self.frozen:
+                raise FileNotFoundError(f"{self.id}/{name}: no shipped drones in the {self.version} manifest")
+            from quadnav.eval.protocol import PROTOCOL
+
+            b = s.make_drones(num or PROTOCOL.episodes_per_split)
+            return emb.Bodies(**{f.name: getattr(b, f.name).to(device) for f in dataclasses.fields(emb.Bodies)})
+        if entry["config_hash"] != s.config_hash():
+            raise RuntimeError(f"{self.id}/{name}: the split's definition no longer matches the shipped drones "
+                               f"(config hash {s.config_hash()} != {entry['config_hash']})")
+        path = self.drones_file(name)
+        _verify_checksum(str(path), entry["drones_sha256"])
+        return emb.load_bodies(path, device)
 
     def generate_split(self, name, num_maps, device="cpu"):
         """Regenerate a split's maps from its seed (how the shipped files were made, on CPU)."""

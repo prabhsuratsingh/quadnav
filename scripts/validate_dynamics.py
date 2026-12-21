@@ -20,11 +20,13 @@ import torch
 
 from quadnav import QuadParams, Quadrotor, get_dynamics
 
-BODIES = {name: get_dynamics(name).quad for name in ("default", "crazyflie", "fpv5")}
+BODIES = {name: get_dynamics(name).quad for name in ("default", "crazyflie", "fpv5", "hummingbird")}
 # Published reference values: (quantity, value, source).
 REFERENCES = {
     "crazyflie": ("hover rpm per motor", 14468.429, "Genesis CF2X model (hover_rpm), from the same kf"),
     "fpv5": ("max static thrust [N]", 33.0, "NeuroBEM platform, Bauersfeld et al. 2021"),
+    "hummingbird": ("max static thrust [N]", 4 * 8.54858e-06 * 838.0 ** 2,
+                    "RotorS hummingbird.xacro: 4 kf w_max^2, from the same constants"),
 }
 
 

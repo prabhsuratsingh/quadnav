@@ -13,8 +13,10 @@ out-of-distribution (unseen shapes, more clutter, or faster motion).
 
 from dataclasses import replace
 
+from quadnav.core.embodiment import EmbodimentConfig
 from quadnav.core.forest import ForestConfig
 from quadnav.core.motion import MotionConfig
+from quadnav.core.task import TaskConfig
 from quadnav.suites.base import IN_DIST, Split, Suite
 
 VERSION = "v1"
@@ -32,6 +34,8 @@ DYNAMIC_FOREST = ForestConfig(shape_mix=ALL_SHAPES, density=0.11)
 STATIC = MotionConfig()
 MOVING = MotionConfig(mode="move", translate_amplitude=(1.0, 1.0, 0.6), translate_freq=(0.03, 0.15), components=2,
                       tumble_speed=(0.0, 0.8), max_speed=1.0, swept_spacing=False)
+
+DRONES = EmbodimentConfig()  # arm 3.5-25 cm, ~28 g to 2 kg (quadnav.core.embodiment)
 
 # Seeds: one fixed seed per test split, far from small training seeds (MapBank.generate
 # draws raw seeds seed * 1_000_003 + k, so these ranges never overlap a run seed < 100_000).
@@ -97,5 +101,23 @@ SUITES = [
         },
         frozen=True,
         description="Moving obstacles (range-rate observations), test on held-out motion parameters.",
+    ),
+    Suite(
+        "CrossEmbodiment", VERSION, train_forest=MIXED,
+        splits={
+            IN_DIST: Split(MIXED, seed=100_700, drones=DRONES, description="held-out drones from the train distribution"),
+            "real_presets": Split(MIXED, seed=100_701, drones=("crazyflie", "fpv5", "hummingbird"),
+                                  description="Crazyflie 2.x, a 5-inch FPV quad and an AscTec Hummingbird, in turn"),
+            "extrapolate_small": Split(MIXED, seed=100_702, drones=replace(DRONES, arm=(0.025, 0.035)),
+                                       description="smaller than any training drone (arm 2.5-3.5 cm)"),
+            "extrapolate_large": Split(MIXED, seed=100_703, drones=replace(DRONES, arm=(0.25, 0.35)),
+                                       description="larger than any training drone (arm 25-35 cm)"),
+            "payload": Split(MIXED, seed=100_704, drones=replace(DRONES, mass_mismatch=(1.2, 1.5)),
+                             description="hidden payload: 20-50 % more mass than the controller assumes"),
+        },
+        embodiment=DRONES, task=TaskConfig(body_scaling="froude", policy_rate="scaled"),
+        frozen=True,
+        description="One policy for many drones: train on sampled drones, test on held-out, real, "
+                    "out-of-range and payload-carrying ones, each in a world scaled to its size.",
     ),
 ]

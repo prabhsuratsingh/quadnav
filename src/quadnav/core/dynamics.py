@@ -119,8 +119,30 @@ def _fpv5():
     )
 
 
+def _hummingbird():
+    # AscTec Hummingbird as modelled in RotorS (Furrer et al. 2016, ethz-asl/rotors_simulator,
+    # rotors_description/urdf/hummingbird.xacro): mass, inertia, arm, motor constant kf (thrust =
+    # kf w^2), moment constant (yaw torque per newton), max rotor speed, rotor drag coefficient
+    # (drag = c_d * w * v, per rotor, perpendicular to the rotor axis) and the motor time constants.
+    mass, g, arm = 0.68, 9.81, 0.17
+    kf, c_moment, w_max, c_drag = 8.54858e-06, 0.016, 838.0, 8.06428e-05
+    f_max = kf * w_max ** 2  # 6.003 N per motor
+    twr = 4 * f_max / (mass * g)  # 3.60
+    hover_w = (mass * g / 4 / kf) ** 0.5  # 441.7 rad/s
+    drag_xy = 4 * c_drag * hover_w  # rotor drag linearized at hover: 0.142 N s/m; RotorS has no axial drag
+    tau = 0.5 * (0.0125 + 0.025)  # RotorS spins up with 12.5 ms and down with 25 ms; QuadNav's lag is symmetric
+    kp = 0.6 / tau  # assumed, like the other presets: k_p * tau = 0.6
+    return QuadParams(
+        mass=mass, inertia=(0.007, 0.007, 0.012), gravity=g, thrust_to_weight=twr,
+        max_rate=(10.0, 10.0, 5.0), rate_kp=(kp, kp, 0.5 * kp),
+        max_torque=(2 ** 0.5 * arm * f_max, 2 ** 0.5 * arm * f_max, 2 * c_moment * f_max),
+        drag=(drag_xy, drag_xy, 0.0), arm_length=arm, torque_coeff=c_moment, motor_tau=tau,
+    )
+
+
 CRAZYFLIE = _crazyflie()
 FPV5 = _fpv5()
+HUMMINGBIRD = _hummingbird()
 
 # A moderate set of disturbances for sim-to-real-minded training (assumed values, not identified).
 REALISTIC_RANDOMIZATION = Randomization(mass=(0.9, 1.1), inertia=(0.85, 1.15), thrust=(0.9, 1.1), drag=(0.7, 1.3),
@@ -137,7 +159,8 @@ def realistic(dyn: Dynamics, motor_tau=0.03):
                    wind=REALISTIC_WIND, action_latency=REALISTIC_LATENCY)
 
 
-_BODIES = {"default": Dynamics(), "crazyflie": Dynamics(CRAZYFLIE), "fpv5": Dynamics(FPV5)}
+_BODIES = {"default": Dynamics(), "crazyflie": Dynamics(CRAZYFLIE), "fpv5": Dynamics(FPV5),
+           "hummingbird": Dynamics(HUMMINGBIRD)}
 PRESETS = {**_BODIES, **{f"{k}-realistic": realistic(v) for k, v in _BODIES.items()}}
 
 

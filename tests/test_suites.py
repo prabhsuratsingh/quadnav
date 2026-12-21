@@ -14,19 +14,20 @@ ALL_SPLITS = [(s.name, split) for s in V1 for split in s.test_splits]
 
 
 def test_v1_definitions():
-    assert {s.name for s in V1} == {"Open", "Forest", "Mixed", "ShapeOOD", "DensityOOD", "Dynamic"}
+    assert {s.name for s in V1} == {"Open", "Forest", "Mixed", "ShapeOOD", "DensityOOD", "Dynamic", "CrossEmbodiment"}
     seeds = [s.split(n).seed for s in V1 for n in s.test_splits]
     assert len(seeds) == len(set(seeds)), "every test split needs its own seed"
     assert min(seeds) >= 100_000, "test seeds must stay clear of run seeds"
     for s in V1:
         assert s.test_splits[0] == IN_DIST and s.id == f"QuadNav-{s.name}-v1" and s.id in quadnav.list_envs()
         assert s.task.range_rate_obs == s.train_motion.dynamic
-    # in_dist uses the train distribution; OOD splits differ from it
+    # in_dist uses the train distribution (maps and, for cross-embodiment, drones); OOD splits differ from it
     for s in V1:
         assert s.split(IN_DIST).forest == s.train_forest and s.split(IN_DIST).motion == s.train_motion
+        assert s.split(IN_DIST).drones == s.embodiment
         for n in s.ood_splits:
             sp = s.split(n)
-            assert (sp.forest, sp.motion) != (s.train_forest, s.train_motion), f"{s.name}/{n}"
+            assert (sp.forest, sp.motion, sp.drones) != (s.train_forest, s.train_motion, s.embodiment), f"{s.name}/{n}"
 
 
 def test_manifest_covers_every_split():
