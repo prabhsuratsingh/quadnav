@@ -20,7 +20,8 @@ def hover(obs, env):
 
 
 def test_definition():
-    assert SUITE.embodiment == emb.EmbodimentConfig()
+    assert SUITE.embodiment == dataclasses.replace(emb.EmbodimentConfig(), mass_mismatch=(1.0, 1.5))
+    assert SUITE.split(IN_DIST).drones == emb.EmbodimentConfig()  # the training drones without payload
     assert SUITE.task.body_scaling == "froude" and SUITE.task.policy_rate == "scaled"
     assert SUITE.test_splits == ["in_dist", "real_presets", "extrapolate_small", "extrapolate_large", "payload"]
     lo, hi = SUITE.embodiment.arm

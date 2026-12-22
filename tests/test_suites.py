@@ -24,7 +24,8 @@ def test_v1_definitions():
     # in_dist uses the train distribution (maps and, for cross-embodiment, drones); OOD splits differ from it
     for s in V1:
         assert s.split(IN_DIST).forest == s.train_forest and s.split(IN_DIST).motion == s.train_motion
-        assert s.split(IN_DIST).drones == s.embodiment
+        # cross-embodiment: in_dist flies the training drones without their payload
+        assert s.split(IN_DIST).drones == (s.embodiment and dataclasses.replace(s.embodiment, mass_mismatch=(1.0, 1.0)))
         for n in s.ood_splits:
             sp = s.split(n)
             assert (sp.forest, sp.motion, sp.drones) != (s.train_forest, s.train_motion, s.embodiment), f"{s.name}/{n}"

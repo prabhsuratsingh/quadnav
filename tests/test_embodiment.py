@@ -142,10 +142,11 @@ def test_drones_hover_and_settle_after_a_rate_step(split):
     x = emb.hover_state(b, torch.zeros(n, 3))
     for _ in range(200):
         x = quad.step(x, hover, b, dt=h)
-    if split == "payload":  # heavier than the controller assumes: every drone sinks until compensated
-        assert (x[:, 2] < -0.1).all()
-    else:
-        assert x[:, :3].norm(dim=-1).max() < 1e-3
+    payload = b.mass / b.mass_nominal  # above 1: heavier than the controller assumes, so it sinks
+    assert split != "payload" or (payload > 1.1).all()
+    assert (x[payload > 1.1, 2] < -0.1).all()
+    assert (x[payload < 1 + 1e-6, :3].norm(dim=-1) < 1e-3).all()
+    assert split in ("train", "payload") or (payload < 1 + 1e-6).all()
 
     x = emb.hover_state(b, torch.zeros(n, 3))
     step = hover.clone()

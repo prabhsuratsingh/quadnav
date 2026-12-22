@@ -11,8 +11,8 @@ SAC on a cross-embodiment suite, in three variants that differ only in what the 
     python -m baselines.train_adaptive --variant oracle --train-payload 1.0 1.5
     python -m baselines.train_adaptive --score runs/adaptive/adaptive_s0      # re-run the protocol
 
-The suite's training drones never carry a payload. --train-payload LO HI makes every training
-drone's true mass LO to HI times its nominal mass (log-uniform); the test drones do not change.
+The suite's training drones carry a hidden payload of 1.0-1.5 times their mass. --train-payload LO HI
+overrides that range (1.0 1.0: no payload); the test drones do not change.
 It is recorded in the result, and variants should be compared under the same setting.
 """
 

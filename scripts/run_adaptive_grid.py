@@ -7,7 +7,7 @@ Run the adaptive-baseline comparison (baselines/train_adaptive.py) on one or mor
     python -m scripts.run_adaptive_grid --summary            # the results so far
 
 Stages:    "long" is 500k steps, training with payload only; "short" is 100k steps, both settings.
-Settings:  "suite" trains on the suite's own drones, "payload" gives every training drone a hidden
+Settings:  "suite" trains without payload (the suite's drones before decision 8), "payload" gives every training drone a hidden
            payload (true mass 1.0 to 1.5 times nominal).
 
 Finished runs are skipped, so the same command continues an interrupted grid (a run that was
@@ -32,7 +32,8 @@ from quadnav import spec
 from baselines.train_adaptive import VARIANTS
 
 STAGES = {"long": (500_000, ("payload",)), "short": (100_000, ("suite", "payload"))}  # longest first: no idle tail
-SETTINGS = {"suite": [], "payload": ["--train-payload", "1.0", "1.5"]}
+# "suite" reproduces the suite's drones before they got a payload (decision 8, 2026-12-22)
+SETTINGS = {"suite": ["--train-payload", "1.0", "1.0"], "payload": ["--train-payload", "1.0", "1.5"]}
 RAM_PER_RUN_GB, BENCH_STEPS, BENCH_WARMUP = 2.5, 6000, 1000
 
 
