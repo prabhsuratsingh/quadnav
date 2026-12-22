@@ -45,7 +45,7 @@ fi
 
 if running; then
     echo "already running; following its log (Ctrl-C stops only the view)"
-    exec tail -n 20 -f "$LOG"
+    exec tail -n 20 -f --pid="$(cat "$PIDFILE")" "$LOG"
 fi
 
 echo "== environment"
@@ -81,4 +81,4 @@ echo $! >"$PIDFILE"
 echo "You can close this terminal. Check later with: bash scripts/vast_adaptive.sh --status"
 echo "Following the log now; Ctrl-C stops only the view."
 sleep 1
-exec tail -f "$LOG"
+exec tail -f --pid="$(cat "$PIDFILE")" "$LOG"

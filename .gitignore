@@ -14,3 +14,6 @@ results/
 .env
 paper/
 docs/
+
+*.zip
+*.tar.gz
