@@ -97,6 +97,7 @@ def aggregate(results, metric=None, seed=0):
             "algorithm": algo, "suite": suite, "suite_version": version, "track": track, "budget": budget,
             "dynamics": dyn, "obs_mode": obs_mode, "seeds": n, "partial": partial,
             "valid": n >= PROTOCOL.min_seeds and not partial and own_dynamics,
+            "ranked": track in PROTOCOL.ranked_tracks,
             "iqm": iqm(m), "iqm_ci": stratified_bootstrap_ci(m, iqm, seed=seed),
             "mean": mean(m), "mean_ci": stratified_bootstrap_ci(m, mean, seed=seed),
             "ood_iqm": iqm(m[:, ood]) if ood else None,
@@ -109,7 +110,7 @@ def markdown_table(rows):
     lines = ["| Algorithm | Suite | Obs | Track | Budget | Seeds | IQM success [95% CI] | Mean success [95% CI] | OOD IQM |",
              "|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        flag = "" if r["valid"] else " \\*"
+        flag = ("" if r["valid"] else " \\*") + ("" if r.get("ranked", True) else " †")
         ood = "-" if r["ood_iqm"] is None else f"{r['ood_iqm']:.3f}"
         dyn = "" if r.get("dynamics", "default") == "default" else f" ({r['dynamics']})"
         lines.append(
@@ -121,6 +122,10 @@ def markdown_table(rows):
         lines.append("")
         lines.append(f"\\* not a valid benchmark result: fewer than {PROTOCOL.min_seeds} seeds, partial evaluations, "
                      "or dynamics other than the suite's.")
+    if any(not r.get("ranked", True) for r in rows):
+        lines.append("")
+        lines.append(f"† listed for reference, not ranked: only the {', '.join(PROTOCOL.ranked_tracks)} track is ranked in "
+                     f"{PROTOCOL.version}.")
     return "\n".join(lines)
 
 

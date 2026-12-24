@@ -40,6 +40,9 @@ class Protocol:
     budgets: dict = field(default_factory=lambda: {"sample_efficiency": 100_000, "asymptotic": 5_000_000})
     min_seeds: int = 5
     tracks: tuple = TRACKS
+    # Decision 3: privileged-track results are listed next to the ranking for reference, not ranked,
+    # until there is a privileged baseline that is a credible upper bound.
+    ranked_tracks: tuple = ("standard",)
     metrics: tuple = ("success_rate", "collision_rate", "oob_rate", "timeout_rate", "time_to_goal",
                       "min_clearance", "path_ratio", "return")
     score_metric: str = "success_rate"

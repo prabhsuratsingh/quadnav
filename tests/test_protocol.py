@@ -106,6 +106,18 @@ def test_aggregate_groups_and_flags_invalid_results(tmp_path):
     assert json.loads((tmp_path / "rows.json").read_text())[0]["algorithm"] == "a"
 
 
+def test_privileged_track_is_listed_but_not_ranked():
+    results = [_result("std", s, {"in_dist": 0.8, "dense": 0.5}) for s in range(5)]
+    results += [{**_result("priv", s, {"in_dist": 0.9, "dense": 0.7}), "track": "privileged"} for s in range(5)]
+    rows = {r["algorithm"]: r for r in aggregate(results)}
+    assert PROTOCOL.ranked_tracks == ("standard",)
+    assert rows["std"]["ranked"] and not rows["priv"]["ranked"]
+    assert rows["priv"]["valid"]  # a sound result, just not on the ranking
+    table = markdown_table(list(rows.values()))
+    assert "| std |" in table and "| priv † |" in table and "† listed for reference, not ranked" in table
+    assert "†" not in markdown_table([rows["std"]])
+
+
 def test_aggregate_rejects_mismatched_splits():
     with pytest.raises(ValueError, match="disagree"):
         aggregate([_result("a", 0, {"in_dist": 1.0}), _result("a", 1, {"in_dist": 1.0, "dense": 0.0})])
