@@ -22,7 +22,7 @@ from quadnav.suites import STAGES
 
 from baselines.common.logger import Logger
 from baselines.common.model_diagnostics import kstep_error, prediction_fans
-from baselines.common.protocol_eval import run_protocol
+from baselines.common.protocol_eval import Milestones, add_milestone_args, run_protocol
 from baselines.common.replay_buffer import ReplayBuffer
 from baselines.configs.experiments import add_experiment_args, resolve_stage, run_name
 from baselines.dynamics.ensemble import EnsembleDynamics
@@ -138,10 +138,11 @@ def main(args):
               critic_layer_norm=not args.no_critic_ln)
     dynamics = None if args.model_free else EnsembleDynamics(ensemble_size=args.ensemble_size, num_elites=args.num_elites,
                                                              hidden_dim=args.model_hidden, lr=args.model_lr, device=str(device))
-    env_buffer = ReplayBuffer(args.total_steps + args.num_envs, device, obs_dim=env.obs_dim)
+    env_buffer = ReplayBuffer(min(args.total_steps, args.buffer_size) + args.num_envs, device, obs_dim=env.obs_dim)
     model_buffer = ReplayBuffer(1 if args.model_free else cfg.model_buffer_capacity(), device, obs_dim=env.obs_dim)
     mbpo = MBPO(task, dynamics, sac, env_buffer, model_buffer, cfg)
 
+    milestones = Milestones(args, algo, run_dir, device)
     obs = env.reset()
     steps, next_model_train, next_eval = 0, args.warmup_steps, args.eval_every
     recent, sac_logs, t_start = [], None, time.time()
@@ -150,7 +151,7 @@ def main(args):
         if steps < args.warmup_steps:
             action = torch.rand(env.n, 4, device=device) * 2 - 1
             m = env.thrust_dims  # random but mostly airborne
-            action[:, m] = 0.3 * action[:, m] + env.quad.p.hover_action
+            action[:, m] = 0.3 * action[:, m] + env.hover_action[m]  # each env's own hover command
         else:
             action = sac.act(obs)
         out = env.step(action)
@@ -173,6 +174,7 @@ def main(args):
 
         if steps >= args.warmup_steps:
             sac_logs = mbpo.train_policy(env.n) or sac_logs
+        milestones(steps, lambda obs, env: sac.act(obs, deterministic=True))
 
         if steps >= next_eval or steps >= args.total_steps:
             next_eval += args.eval_every
@@ -201,6 +203,7 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--stage", default="stage2_open", choices=list(STAGES))
     add_experiment_args(p)
+    add_milestone_args(p)
     p.add_argument("--model-free", action="store_true", help="plain SAC baseline")
     p.add_argument("--policy-rate", choices=["fixed", "scaled"], default=None,
                    help="body-scaled suites: override the suite's policy rate (an ablation; recorded in the result)")
@@ -228,6 +231,7 @@ def parse_args(argv=None):
     p.add_argument("--tau", type=float, default=0.005)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--utd", type=float, default=1.0, help="SAC updates per real transition")
+    p.add_argument("--buffer-size", type=int, default=1_000_000, help="replay capacity in transitions (oldest dropped)")
     p.add_argument("--no-critic-ln", action="store_true", help="disable critic LayerNorm")
 
     p.add_argument("--ensemble-size", type=int, default=7)

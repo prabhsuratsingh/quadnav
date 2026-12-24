@@ -117,7 +117,7 @@ def run(args, algo, agent_cfg, make_agent, seq_len, cross_episodes, prefill_step
         if steps < prefill_steps:
             action = torch.rand(env.n, env.action_dim, device=device) * 2 - 1
             m = env.thrust_dims  # random but mostly airborne
-            action[:, m] = 0.3 * action[:, m] + env.quad.p.hover_action
+            action[:, m] = 0.3 * action[:, m] + env.hover_action[m]  # each env's own hover command
         else:
             if device.type == "cuda":
                 torch.cuda.synchronize()  # don't time the queued updates
