@@ -3,7 +3,7 @@ Grids of training runs for scripts/grid.py (and scripts/vast_run.sh on a rented 
 
 adaptive  The adaptive-baseline comparison (EMBODIMENT.md, section 7): plain, oracle and adaptive
           SAC on CrossEmbodiment, 5 seeds; 500k steps with payload training, 100k with and without.
-budget    Learning curves under the full protocol, to choose the sample budgets (PLAN.md, open
+budget    Learning curves under the full protocol, which chose the sample budgets (PLAN.md,
           decision 5): SAC to 5M and PPO to 20M env steps on Forest and CrossEmbodiment, 3 seeds,
           scored at every milestone (protocol_<steps>.json).
 """
